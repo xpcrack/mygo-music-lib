@@ -289,6 +289,27 @@ export async function search({ query, kind, offset }) {
   return { [kind]: r.tracks, more: r.more };
 }
 
+// 搜索框输入时的下拉建议（App 会 220ms 防抖后调用；只挑酷我单站、4s 超时）
+export async function suggest({ query } = {}) {
+  const q = String(query == null ? "" : query).trim();
+  if (!q) return [];
+  try {
+    const d = await api("search", { platform: "kuwo", keyword: q, page: 1, size: 8 }, 4000);
+    const list = (d && d.list) || [];
+    const out = [];
+    for (const it of list) {
+      const name = String((it && it.name) || "").trim();
+      if (!name) continue;
+      const artist = String((it && it.artist) || "").trim();
+      out.push(artist ? name + " - " + artist : name);
+      if (out.length >= 8) break;
+    }
+    return out;
+  } catch (e) {
+    return [];
+  }
+}
+
 export async function album({ id }) {
   const p = parseId(id);
   if (p.platform !== "wyy" && p.platform !== "kuwo") {

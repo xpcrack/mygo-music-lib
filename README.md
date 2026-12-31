@@ -1,4 +1,4 @@
-# My Library — MyGo Music 插件
+# SongVault — MyGo Music 插件
 
 [English](#english) · 给 [MyGo Music](https://github.com/egoist/mygo-music) 的**统一收藏清单**：
 收藏不落在任何音乐平台账号里，点红心就自动下载一份音频到本地。
@@ -82,7 +82,7 @@ MIT。搜索 / 取流 / 榜单 / 歌单部分改写自 [yunforge/mygo-music-down
 
 ## English
 
-**My Library** — a [MyGo Music](https://github.com/egoist/mygo-music) plugin that gives you one liked list
+**SongVault** — a [MyGo Music](https://github.com/egoist/mygo-music) plugin that gives you one liked list
 that belongs to you, not to a streaming service.
 
 Liking a song snapshots its metadata into the plugin's own storage and downloads the audio to disk in the

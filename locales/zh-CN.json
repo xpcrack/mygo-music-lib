@@ -1,5 +1,4 @@
 {
-  "My Library": "我的收藏",
   "Charts": "热门榜单",
   "NetEase Cloud Music": "网易云音乐",
   "Songs": "歌曲",
@@ -14,5 +13,6 @@
   "Vault folder on remote": "远端下载目录",
   "远端下载目录，默认 /data/music": "远端下载目录，默认 /data/music",
   "Vault base URL": "保险库播放地址",
-  "远端文件的 http 地址前缀（播放用）。例：http://100.64.0.1:8899": "远端文件的 http 地址前缀（播放用）。例：http://100.64.0.1:8899"
+  "远端文件的 http 地址前缀（播放用）。例：http://100.64.0.1:8899": "远端文件的 http 地址前缀（播放用）。例：http://100.64.0.1:8899",
+  "SongVault": "SongVault"
 }
