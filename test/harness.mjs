@@ -142,7 +142,7 @@ check(!!rec, "收藏记录已写入 storage");
 check(rec && rec.track && rec.track.name === first.name, "记录里带元数据快照");
 check(rec && rec.status === "downloaded", "下载完成");
 if (rec && rec.via === "remote") {
-  const url = SETTINGS.remoteURL.replace(/\/+$/, "") + "/" + encodeURIComponent(rec.remote);
+  const url = SETTINGS.remoteURL.replace(/\/+$/, "") + "/" + String(rec.remote).split("/").map(encodeURIComponent).join("/");
   console.log("  remote file:", rec.remote, "url:", url);
   check(rec.status === "downloaded" && !!rec.remote, "远端文件已落盘");
   const hres = await fetch(url, { method: "HEAD" });
@@ -183,7 +183,7 @@ const st = await mod.stream({ id: first.id });
 console.log("  stream url:", st.url);
 if (rec.via === "remote") {
   check(
-    st.url === SETTINGS.remoteURL.replace(/\/+$/, "") + "/" + encodeURIComponent(rec.remote),
+    st.url === SETTINGS.remoteURL.replace(/\/+$/, "") + "/" + String(rec.remote).split("/").map(encodeURIComponent).join("/"),
     "stream 返回保险库 http 地址"
   );
 } else {
@@ -196,7 +196,10 @@ const after = store.get("liked") || [];
 check(after.length === 0, "取消点赞后清单为空");
 if (rec.via === "remote") {
   const { spawnSync } = await import("node:child_process");
-  const r = spawnSync("ssh", ["-o", "BatchMode=yes", VAULT_SSH, "rm -f '" + SETTINGS.remoteDir + "/" + rec.remote + "'"]);
+  const full = SETTINGS.remoteDir + "/" + rec.remote;
+  const parent = full.slice(0, full.lastIndexOf("/"));
+  const parent2 = parent.slice(0, parent.lastIndexOf("/"));
+  const r = spawnSync("ssh", ["-o", "BatchMode=yes", VAULT_SSH, "rm -f '" + full + "'; rmdir '" + parent + "' '" + parent2 + "' 2>/dev/null; true"]);
   console.log("  cleanup remote file rc:", r.status);
   check(true, "取消点赞不删远端文件（测试自行清理）");
 } else {

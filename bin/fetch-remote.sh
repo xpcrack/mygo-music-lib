@@ -7,8 +7,9 @@ case "$dir$name$url$referer$ua" in
   *"'"*) echo "ERR unsafe argument"; exit 1 ;;
 esac
 out="$dir/$name"
+updir=$(dirname "$out")
 res=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" \
-  "mkdir -p '$dir' && curl -fsSL --retry 2 --retry-delay 1 --connect-timeout 15 --max-time 900 -A '$ua' -e '$referer' -o '$out.part' '$url' && mv -f '$out.part' '$out' && echo OK && stat -c %s '$out'" 2>&1)
+  "mkdir -p '$updir' && curl -fsSL --retry 2 --retry-delay 1 --connect-timeout 15 --max-time 900 -A '$ua' -e '$referer' -o '$out.part' '$url' && mv -f '$out.part' '$out' && echo OK && stat -c %s '$out'" 2>&1)
 rc=$?
 echo "$res"
 exit "$rc"

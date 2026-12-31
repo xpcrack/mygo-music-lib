@@ -378,6 +378,41 @@ function patchRecord(id, patch) {
   return rec;
 }
 
+// 文件布局（主流本地音乐库约定：按标签分艺人/专辑目录，文件名用歌名）：
+//   <根>/<艺人>/<专辑>/<歌名>.<ext>
+// 路径段做文件系统清洗（去掉 \ / : * ? " < > | 和控制字符，限长）。
+function sanitizeSeg(x, maxLen) {
+  let s = String(x == null ? "" : x)
+    .replace(/[\\/:*?"<>|\x00-\x1f]/g, "_")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[. ]+$/g, "");
+  if (!s) s = "Unknown";
+  if (s.length > maxLen) s = s.slice(0, maxLen).trim();
+  return s;
+}
+
+function relPathFor(track, ext) {
+  const tr = track || {};
+  const ar = (tr.artists && tr.artists[0] && tr.artists[0].name) || "";
+  const al = (tr.album && tr.album.name) || "";
+  const nm = tr.name || "";
+  return (
+    sanitizeSeg(ar || "Unknown Artist", 60) +
+    "/" +
+    sanitizeSeg(al || "Unknown Album", 80) +
+    "/" +
+    sanitizeSeg(nm || "Unknown Title", 90) +
+    "." +
+    String(ext || "mp3").toLowerCase()
+  );
+}
+
+function urlForRemote(base, rel) {
+  const parts = String(rel || "").split("/").map(encodeURIComponent);
+  return base.replace(/\/+$/, "") + "/" + parts.join("/");
+}
+
 function downloadDir() {
   let d = "";
   try {
@@ -446,7 +481,7 @@ async function downloadJob(job) {
     return;
   }
   const type = String(st.type || "mp3").toLowerCase();
-  const name = fileNameFor(job.id, type);
+  const name = relPathFor(job.track, type);
   const referer = (st.headers && (st.headers.Referer || st.headers.referer)) || "";
   const agent = (st.headers && (st.headers["User-Agent"] || st.headers["user-agent"])) || UA;
   const remote = remoteConfig();
@@ -455,7 +490,7 @@ async function downloadJob(job) {
     if (remote) {
       proc = host.spawn("bin/fetch-remote.sh", [remote.hostName, remote.dir, name, st.url, referer, agent]);
     } else {
-      proc = host.spawn("bin/fetch.sh", [localFileFor(job.id, type), st.url, referer, agent]);
+      proc = host.spawn("bin/fetch.sh", [downloadDir() + "/" + name, st.url, referer, agent]);
     }
   } catch (e) {
     patchRecord(job.id, { status: "failed", error: "启动下载失败: " + String((e && e.message) || e) });
@@ -471,7 +506,7 @@ async function downloadJob(job) {
     if (remote) {
       patchRecord(job.id, { status: "downloaded", via: "remote", remote: name, file: "", type, quality: st.quality || "" });
     } else {
-      patchRecord(job.id, { status: "downloaded", via: "local", file: localFileFor(job.id, type), type, quality: st.quality || "" });
+      patchRecord(job.id, { status: "downloaded", via: "local", file: downloadDir() + "/" + name, type, quality: st.quality || "" });
     }
   } else {
     let why = "";
@@ -498,7 +533,7 @@ async function streamPick({ id, quality }) {
     if (rec.via === "remote" && rec.remote) {
       const rc = remoteConfig();
       if (rc && rc.base) {
-        return { url: rc.base + "/" + encodeURIComponent(rec.remote), type: rec.type || "mp3", quality: rec.quality || "standard" };
+        return { url: urlForRemote(rc.base, rec.remote), type: rec.type || "mp3", quality: rec.quality || "standard" };
       }
     }
     if (rec.file) {
