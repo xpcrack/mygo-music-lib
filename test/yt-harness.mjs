@@ -108,7 +108,9 @@ console.log("  took", ((Date.now() - t0) / 1000).toFixed(1) + "s", "tracks:", s.
 for (const tr of s.tracks.slice(0, 3)) console.log("   -", tr.id, "|", tr.name, "|", tr.artists[0].name, "|", tr.duration);
 const yt = s.tracks.find((tr) => String(tr.id).startsWith("yt:"));
 check(!!yt, "搜索结果里有 YouTube 曲目");
-check(s.tracks[0] && String(s.tracks[0].id).startsWith("yt:"), "YouTube 结果排在前面（聚合站没命中关键词）");
+check(s.tracks[0] && String(s.tracks[0].id).startsWith("yt:"), "YouTube 结果排在前面");
+check(!!(yt && yt.album && yt.album.name), "YouTube Music 结果带专辑名: " + (yt && yt.album && yt.album.name));
+check(!!(yt && yt.duration > 0), "YouTube Music 结果带时长: " + (yt && yt.duration));
 if (!yt) process.exit(1);
 
 console.log("== 2. stream（yt-dlp 落到本机缓存 → file:// m4a）");

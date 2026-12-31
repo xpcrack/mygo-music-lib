@@ -42,9 +42,10 @@ mygo-music://install-plugin?repo=xpcrack/mygo-music-lib
 
 ## YouTube 源（被下架的歌）
 
-搜索时除了 myhkw，还会跑一次 `yt-dlp --flat-playlist "ytsearch10:<关键词>"`，把 YouTube 结果并进同一个列表（id 形如 `yt:<videoId>`）：
+搜索时除了 myhkw，还会查 **YouTube Music**（`music.youtube.com` 的 innertube `search`，WEB_REMIX 客户端 + 歌曲过滤，匿名可用），结果并进同一个列表，id 形如 `yt:<videoId>`：
 
-- 聚合站没命中（艺人名里没有查询词、歌名也不等于查询词）时，YouTube 结果排在前面；否则排在聚合站结果后面
+- 结果就是结构化歌曲：歌名 / 艺人 / 专辑 / 时长（与聚合站字段一致），**排在聚合站结果前面**
+- YouTube Music 也搜不到时，退回 `yt-dlp "ytsearch10:<关键词>"` 视频搜索（标题 / 频道名 / 时长），只在聚合站没命中时才排前面
 - **播放**：googlevideo 直链会被 403，所以 `stream()` 先让 `yt-dlp` 把音频（`140` m4a）落到 `plugin-data/my-lib/yt-cache/<videoId>.m4a`，返回 `file://` 给 App 播
 - **点赞下载**：`yt-dlp` 转成 mp3 → 本机 `downloadDir`，或（远程保险库模式）ssh 送过去，文件名同样按 `<艺人>/<专辑>/<歌名>.mp3`
 
@@ -56,7 +57,7 @@ mygo-music://install-plugin?repo=xpcrack/mygo-music-lib
 | `node` | 解 YouTube 的 JS 挑战（`--js-runtimes node:<path>`） | 可能 bot 校验失败 |
 | `ffmpeg` | 下载时转 mp3（`-x --audio-format mp3`） | 下载失败 |
 
-查找顺序：`/opt/homebrew/bin`、`/usr/local/bin`、`/usr/bin`、`PATH`。`plugin.json` 的 `process` 权限里列了这些路径，装好后要 **Allow Programs**。
+查找顺序：`/opt/homebrew/bin`、`/usr/local/bin`、`/usr/bin`、`PATH`。`plugin.json` 的 `process` 权限里列了 `yt-dlp` / `node` / `ffmpeg` 的这几个路径（缺一个 `node` 就会报 `Requested format is not available`：解不了 YouTube 的 JS 挑战），装好后要 **Allow Programs**。`network` 权限里要有 `music.youtube.com`。
 
 cookies：YouTube 会要求「Sign in to confirm you're not a bot」。登录态放在 `ytCookies` 指的 Netscape cookies.txt 里；
 留空时默认用 `plugin-data/youtube-music/cookies.txt`（即同级目录，装了官方 YouTube Music 插件并登录过就自动有）。

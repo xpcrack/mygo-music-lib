@@ -131,7 +131,7 @@ for (const q of ["晴天", "周杰伦", "Taylor", "邓紫棋", "Love Story"]) {
 console.log("  query:", usedQuery, "tracks:", s1.tracks.length, "more:", s1.more);
 check(s1.tracks.length > 0, "搜索返回歌曲");
 if (!s1.tracks.length) { console.log("no search result, abort"); process.exit(1); }
-const first = s1.tracks[0];
+const first = s1.tracks.find((tr) => !String(tr.id).startsWith("yt:")) || s1.tracks[0]; // 只测聚合站那条路
 console.log("  pick:", first.id, first.name, "-", (first.artists || []).map((a) => a.name).join(","));
 
 console.log("== 2. like(on) → 后台下载");
