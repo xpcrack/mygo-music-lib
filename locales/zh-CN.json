@@ -1,0 +1,18 @@
+{
+  "My Library": "我的收藏",
+  "Charts": "热门榜单",
+  "NetEase Cloud Music": "网易云音乐",
+  "Songs": "歌曲",
+  "Playlist": "歌单",
+  "My Playlists": "我的歌单",
+  "New Playlist": "新歌单",
+  "Download quality (lossless / high / standard)": "下载音质 (lossless / high / standard)",
+  "Download folder": "下载目录",
+  "留空 = 插件数据目录下的 downloads/。想放到固定文件夹（如外置盘）就填绝对路径。": "留空 = 插件数据目录下的 downloads/。想放到固定文件夹（如外置盘）就填绝对路径。",
+  "Vault SSH host (leave empty = save on this Mac)": "保险库 SSH 主机（留空=存本机）",
+  "填了就在这台机器 ssh 到远端下载，音乐留在远端。例：my-pc": "填了就在这台机器 ssh 到远端下载，音乐留在远端。例：my-pc",
+  "Vault folder on remote": "远端下载目录",
+  "远端下载目录，默认 /data/music": "远端下载目录，默认 /data/music",
+  "Vault base URL": "保险库播放地址",
+  "远端文件的 http 地址前缀（播放用）。例：http://100.64.0.1:8899": "远端文件的 http 地址前缀（播放用）。例：http://100.64.0.1:8899"
+}

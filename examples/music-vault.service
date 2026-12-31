@@ -1,0 +1,16 @@
+# 把 User/Group 改成你自己的用户名；路径和 IP 换成你的
+[Unit]
+Description=Music vault — static file server for /data/music (Tailscale + LAN only)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=music
+Group=music
+ExecStart=/usr/sbin/caddy run --config /etc/caddy/music-vault.Caddyfile --adapter caddyfile
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,17 @@
+{
+	admin off
+	auto_https off
+}
+
+# 只绑内网/tailscale 地址，不要监听 0.0.0.0
+http://100.64.0.1:8899 {
+	bind 100.64.0.1
+	root * /data/music
+	file_server browse
+}
+
+http://192.168.1.10:8899 {
+	bind 192.168.1.10
+	root * /data/music
+	file_server browse
+}

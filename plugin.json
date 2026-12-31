@@ -1,0 +1,57 @@
+{
+  "id": "my-lib",
+  "name": "My Library",
+  "version": "0.2.0",
+  "minAppVersion": "0.1.8",
+  "main": "index.js",
+  "playback": "stream",
+  "permissions": {
+    "network": [
+      "flac.music.hi.cn",
+      "*.126.net",
+      "music.163.com",
+      "*.kuwo.cn",
+      "kuwo.cn"
+    ],
+    "process": [
+      "bin/*"
+    ]
+  },
+  "settings": [
+    {
+      "key": "quality",
+      "label": "Download quality (lossless / high / standard)",
+      "help": "默认无损：优先 FLAC，没有 FLAC 时回退最高音质 MP3(320)。可改为 high(MP3 320) 或 standard(MP3 128)。"
+    },
+    {
+      "key": "sshHost",
+      "label": "Vault SSH host (leave empty = save on this Mac)",
+      "help": "填了就在这台机器 ssh 到远端下载，音乐留在远端。例：my-pc"
+    },
+    {
+      "key": "remoteDir",
+      "label": "Vault folder on remote",
+      "help": "远端下载目录，默认 /data/music"
+    },
+    {
+      "key": "remoteURL",
+      "label": "Vault base URL",
+      "help": "远端文件的 http 地址前缀（播放用）。例：http://100.64.0.1:8899"
+    },
+    {
+      "key": "downloadDir",
+      "label": "Download folder",
+      "help": "留空 = 插件数据目录下的 downloads/。想放到固定文件夹（如外置盘）就填绝对路径。"
+    }
+  ],
+  "navigation": [
+    {
+      "builtin": "liked"
+    },
+    {
+      "title": "Charts",
+      "page": "charts",
+      "icon": "star"
+    }
+  ]
+}
