@@ -122,7 +122,12 @@ const aid = ar.artists.find((a) => a.name.indexOf("周杰") === 0).id;
 const ap = await mod.artist({ id: aid });
 check(ap.artist.name.indexOf("周杰") === 0 && ap.artist.imageUrl, "歌手名 / 头像", ap.artist.name);
 check(ap.tracks.length > 0 && ap.tracks.every((t) => t.id.indexOf("yt:") === 0), "热门歌曲", String(ap.tracks.length));
-check(ap.tracks.every((t) => t.artists[0].name === ap.artist.name), "热门歌曲艺人回填", ap.tracks[0] && ap.tracks[0].name);
+check(ap.tracks.every((t) => t.artists.some((x) => x.id === ap.artist.id)), "每首歌都署名该歌手", ap.tracks[0] && ap.tracks[0].name);
+check(ap.tracks.every((t) => t.duration > 0), "歌曲列表带时长");
+check(ap.tracks.length >= 50, "歌曲列表不是只有 5 首", String(ap.tracks.length));
+check(ap.albums.length > 20, "专辑是完整 discography（多于 20 张）", String(ap.albums.length));
+const yrs = ap.albums.map((a) => Number(a.released) || 0);
+check(yrs.every((n, i) => i === 0 || yrs[i - 1] >= n), "专辑按年份倒序", yrs[0] + " → " + yrs[yrs.length - 1]);
 check(ap.albums.length > 0 && ap.albums.every((a) => a.id.indexOf("MPREb_") === 0), "专辑货架", String(ap.albums.length));
 check(ap.albums.every((a) => a.imageUrl && a.released), "专辑带封面/年份");
 

@@ -1,4 +1,4 @@
-// SongVault — MyGo Music 插件 v0.5.0
+// SongVault — MyGo Music 插件 v0.5.1
 // 统一收藏清单（插件自持）+ 点赞自动下载 + 可选远程保险库（音乐留 PC）。
 // 数据源：flac.music.hi.cn 的 myhkw 平台（wy / kw 两路）+ YouTube（yt-dlp，补下架/无版权的歌）。
 // 注意：上游已弃用平台的旧直连（wyy 已挂）；搜索 / 取流都要带 UA + Referer。
@@ -665,7 +665,7 @@ async function ytmSearchAlbums(query, limit) {
     out.push({ id: id, name: name, imageUrl: ytmThumbs(row), artists: artists, released: released });
     if (out.length >= limit) break;
   }
-  return out;
+  return ytmSortAlbums(out);
 }
 
 function ytmHeader(r) {
@@ -676,41 +676,29 @@ function ytmHeader(r) {
   return null;
 }
 
-// 歌手页：名字 / 头像 + 热门歌曲 + 专辑（「专辑」和「单曲和迷你专辑」两个货架）
-export async function artist({ id }) {
-  const bid = String(id == null ? "" : id).trim();
-  if (!bid) throw fail("unavailable", "没有歌手 id");
-  const r = await ytmApi("browse", { context: { client: YTM_CLIENT }, browseId: bid });
-  const header = ytmHeader(r);
-  const name = header ? ytmTextRuns(header.title) : "";
-  const me = { id: bid, name: name || bid, imageUrl: header ? ytmThumbs(header) : "" };
-
-  let tracks = [];
-  for (const s of ytmFind(r, "musicShelfRenderer", [])) {
-    const got = [];
-    for (const row of ytmFind(s, "musicResponsiveListItemRenderer", [])) {
-      const tr = ytmRowTrack(row, { artists: [me], album: null });
-      if (tr) got.push(tr);
-    }
-    if (got.length) {
-      tracks = got.slice(0, 12);
-      break;
-    }
+function ytmDecParams(be) {
+  // JSON 里的 params 是 URL 编码过的（ggM…%3D），传回服务端前要 decode
+  const p = (be || {}).params;
+  if (!p) return "";
+  try {
+    return decodeURIComponent(String(p));
+  } catch (e) {
+    return String(p);
   }
+}
 
-  const albums = [];
-  const seen = new Set();
-  for (const c of ytmFind(r, "musicCarouselShelfRenderer", [])) {
-    for (const it of c.contents || []) {
+function ytmGridAlbums(r, me) {
+  const out = [];
+  for (const g of ytmFind(r, "gridRenderer", [])) {
+    for (const it of g.items || []) {
       const two = (it || {}).musicTwoRowItemRenderer;
       if (!two) continue;
       const be = (two.navigationEndpoint || {}).browseEndpoint || {};
-      const aid = String(be.browseId || "");
-      if (aid.indexOf("MPREb_") !== 0 || seen.has(aid)) continue;
-      seen.add(aid);
+      const id = String(be.browseId || "");
+      if (id.indexOf("MPREb_") !== 0) continue;
       const m = ytmTextRuns(two.subtitle).match(/\d{4}/);
-      albums.push({
-        id: aid,
+      out.push({
+        id: id,
         name: ytmTextRuns(two.title),
         imageUrl: ytmThumbs(two),
         artists: [me],
@@ -718,7 +706,118 @@ export async function artist({ id }) {
       });
     }
   }
-  return { artist: me, tracks: tracks, albums: albums };
+  return out;
+}
+
+function ytmYear(a) {
+  const m = String((a || {}).released || "").match(/\d{4}/);
+  return m ? Number(m[0]) : 0;
+}
+
+// 按发行年份倒序（没年份的排最后）
+function ytmSortAlbums(list) {
+  return list
+    .map((a, i) => ({ a: a, i: i }))
+    .sort((x, y) => ytmYear(y.a) - ytmYear(x.a) || x.i - y.i)
+    .map((x) => x.a);
+}
+
+// 歌手页：名字 / 头像 + 全部歌曲（带时长）+ 全部专辑（专辑 + 单曲/EP）
+export async function artist({ id }) {
+  const bid = String(id == null ? "" : id).trim();
+  if (!bid) throw fail("unavailable", "没有歌手 id");
+  const r = await ytmApi("browse", { context: { client: YTM_CLIENT }, browseId: bid });
+  const header = ytmHeader(r);
+  const name = header ? ytmTextRuns(header.title) : "";
+  const me = { id: bid, name: name || bid, imageUrl: header ? ytmThumbs(header) : "" };
+  const ctx = { artists: [me], album: null };
+
+  // 首页只有 5 首「热门歌曲」；shelf 的 bottomEndpoint 才是完整歌曲列表（一首带时长）
+  let homeTracks = [];
+  let songsEp = null;
+  for (const s of ytmFind(r, "musicShelfRenderer", [])) {
+    const got = [];
+    for (const row of ytmFind(s, "musicResponsiveListItemRenderer", [])) {
+      const tr = ytmRowTrack(row, ctx);
+      if (tr) got.push(tr);
+    }
+    if (!got.length) continue;
+    if (!homeTracks.length) homeTracks = got.slice(0, 12);
+    const be = (((s.bottomEndpoint || {}).browseEndpoint) || {});
+    if (!songsEp && be.browseId) songsEp = { browseId: String(be.browseId), params: ytmDecParams(be) };
+    if (homeTracks.length && songsEp) break;
+  }
+
+  // 专辑货架 header 的「更多」→ discography 页（专辑一个参数、单曲和迷你专辑另一个参数）
+  const discoEps = [];
+  for (const c of ytmFind(r, "musicCarouselShelfRenderer", [])) {
+    const h = (((c || {}).header || {}).musicCarouselShelfBasicHeaderRenderer) || {};
+    const btn = ((h.moreContentButton || {}).buttonRenderer) || {};
+    const be = (((btn.navigationEndpoint || {}).browseEndpoint) || {});
+    const dbid = String(be.browseId || "");
+    const params = ytmDecParams(be);
+    if (dbid.indexOf("MPAD") !== 0) continue;
+    if (discoEps.some((e) => e.browseId === dbid && e.params === params)) continue;
+    discoEps.push({ browseId: dbid, params: params });
+  }
+
+  const jobs = [];
+  jobs.push(songsEp ? ytmApi("browse", { context: { client: YTM_CLIENT }, browseId: songsEp.browseId, params: songsEp.params }) : Promise.resolve(null));
+  for (const ep of discoEps) jobs.push(ytmApi("browse", { context: { client: YTM_CLIENT }, browseId: ep.browseId, params: ep.params }));
+  let results = [];
+  try {
+    results = await Promise.all(jobs.map((p) => p.catch((e) => (dbg("artist sub: " + ((e && e.message) || e)), null))));
+  } catch (e) {
+    dbg("artist sub: " + ((e && e.message) || e));
+  }
+
+  // 歌曲：完整列表（最多 100 首），带时长
+  let tracks = [];
+  const songsRes = results[0];
+  if (songsRes) {
+    const seen = new Set();
+    for (const row of ytmFind(songsRes, "musicResponsiveListItemRenderer", [])) {
+      const tr = ytmRowTrack(row, ctx);
+      if (!tr || seen.has(tr.id)) continue;
+      seen.add(tr.id);
+      tracks.push(tr);
+      if (tracks.length >= 100) break;
+    }
+  }
+  if (!tracks.length) tracks = homeTracks;
+
+  // 专辑：discography 网格（全部），失败就退回首页货架
+  const albums = [];
+  const seenAlb = new Set();
+  for (const res of results.slice(1)) {
+    if (!res) continue;
+    for (const a of ytmGridAlbums(res, me)) {
+      if (seenAlb.has(a.id)) continue;
+      seenAlb.add(a.id);
+      albums.push(a);
+    }
+  }
+  if (!albums.length) {
+    for (const c of ytmFind(r, "musicCarouselShelfRenderer", [])) {
+      for (const it of c.contents || []) {
+        const two = (it || {}).musicTwoRowItemRenderer;
+        if (!two) continue;
+        const be = (two.navigationEndpoint || {}).browseEndpoint || {};
+        const aid = String(be.browseId || "");
+        if (aid.indexOf("MPREb_") !== 0 || seenAlb.has(aid)) continue;
+        seenAlb.add(aid);
+        const m = ytmTextRuns(two.subtitle).match(/\d{4}/);
+        albums.push({
+          id: aid,
+          name: ytmTextRuns(two.title),
+          imageUrl: ytmThumbs(two),
+          artists: [me],
+          released: m ? m[0] : "",
+        });
+      }
+    }
+  }
+  return { artist: me, tracks: tracks, albums: ytmSortAlbums(albums) };
 }
 
 // 专辑页：专辑信息 + 曲目（这一页的时长在 fixedColumns 里）
@@ -1217,5 +1316,5 @@ try {
 } catch (e) {}
 
 try {
-  dbg("boot v0.5.0 fetch=" + typeof fetch + " host.spawn=" + typeof host.spawn);
+  dbg("boot v0.5.1 fetch=" + typeof fetch + " host.spawn=" + typeof host.spawn);
 } catch (e) {}

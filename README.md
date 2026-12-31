@@ -55,10 +55,9 @@ mygo-music://install-plugin?repo=xpcrack/mygo-music-lib
 YouTube Music 的 innertube 还有 `browse` 接口，所以能像主流音乐软件那样点进去看：
 
 - 搜索结果里的 `artists[].id` 是 YouTube 频道 id（`UC…`）、`album.id` 是专辑 id（`MPREb_…`）；App 点歌手名 / 专辑名会调插件导出的 `artist({id})` / `album({id})`
-- `artist(id)` → `{artist:{id,name,imageUrl}, tracks (热门歌曲), albums (专辑货架，含封面/年份)}`
+- `artist(id)` → `{artist:{id,name,imageUrl}, tracks, albums}`：`tracks` 取歌手页「热门歌曲」shelf 的 `bottomEndpoint` 播放列表（最多 100 首，带时长）；`albums` 取货架「更多」的 discography 网格（专辑 + 单曲/EP，周杰伦 45 张），按发行年份**倒序**
 - `album(id)` → `{album:{id,name,imageUrl,artists,released}, tracks (曲目，含时长)}`
-- 搜索 tab 的 `kind: "artists"` / `"albums"` 也走 YouTube Music（聚合站只有歌）
-- 歌手页「热门歌曲」那几行 YouTube Music 没给时长（`duration` 为 0）；点进专辑页就有时长
+- 搜索 tab 的 `kind: "artists"` / `"albums"` 也走 YouTube Music（聚合站只有歌）；专辑 tab 同样按年份倒序
 - 聚合站（网易云）来的歌没有艺人/专辑 id，歌手名不可点
 
 依赖（都在本机，插件用 `host.spawn` 起）：
