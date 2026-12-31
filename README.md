@@ -45,6 +45,7 @@ mygo-music://install-plugin?repo=xpcrack/mygo-music-lib
 搜索时除了 myhkw，还会查 **YouTube Music**（`music.youtube.com` 的 innertube `search`，WEB_REMIX 客户端 + 歌曲过滤，匿名可用），结果并进同一个列表，id 形如 `yt:<videoId>`：
 
 - 结果就是结构化歌曲：歌名 / 艺人 / 专辑 / 时长（与聚合站字段一致），**排在聚合站结果前面**
+- **翻页**：YouTube Music 一次 20 条，用响应里的 `nextContinuationData.continuation` token 接着要下一页；app 的「加载更多」（offset）会跟着要，每页 20 条并去重，直到没有 token
 - YouTube Music 也搜不到时，退回 `yt-dlp "ytsearch10:<关键词>"` 视频搜索（标题 / 频道名 / 时长），只在聚合站没命中时才排前面
 - **播放**：googlevideo 直链会被 403，所以 `stream()` 先让 `yt-dlp` 把音频（`140` m4a）落到 `plugin-data/my-lib/yt-cache/<videoId>.m4a`，返回 `file://` 给 App 播
 - **点赞下载**：`yt-dlp` 转成 mp3 → 本机 `downloadDir`，或（远程保险库模式）ssh 送过去，文件名同样按 `<艺人>/<专辑>/<歌名>.mp3`

@@ -1,4 +1,4 @@
-// SongVault — MyGo Music 插件 v0.4.1
+// SongVault — MyGo Music 插件 v0.4.2
 // 统一收藏清单（插件自持）+ 点赞自动下载 + 可选远程保险库（音乐留 PC）。
 // 数据源：flac.music.hi.cn 的 myhkw 平台（wy / kw 两路）+ YouTube（yt-dlp，补下架/无版权的歌）。
 // 注意：上游已弃用平台的旧直连（wyy 已挂）；搜索 / 取流都要带 UA + Referer。
@@ -135,6 +135,7 @@ async function upstreamSearch(type, keyword, page, timeoutMs) {
 // 所以不能靠 offset/PAGE 算页；按 query 记 cursor，下一页跟着上一次返回的条数走。
 const searchState = new Map(); // q → { type, page, nextOffset }
 const searchType = new Map(); // q → "wy" | "kw"
+const seenIds = new Map(); // q → Set<trackId>（翻页去重）
 
 export async function search({ query, kind, offset }) {
   kind = kind || "tracks";
@@ -211,11 +212,28 @@ export async function search({ query, kind, offset }) {
       const nameExact = tracks.some((tr) => String(tr.name || "").toLowerCase().trim() === q.toLowerCase());
       tracks = artistHit || nameExact ? tracks.concat(ytv) : ytv.concat(tracks);
     }
+  } else if (ytmState.has(q)) {
+    // 翻页：接着问 YouTube Music 要下一页（token 链），排前面
+    let ytm = [];
+    try {
+      ytm = await ytmMore(q, 20);
+    } catch (e) {
+      dbg("ytm more: " + ((e && e.message) || e));
+    }
+    if (ytm.length) tracks = ytm.concat(tracks);
   }
+
+  // 去重：同一查询翻页时 YouTube Music / 聚合站可能重复给同一首
+  let seen = seenIds.get(q);
+  if (!seen || off === 0) seen = new Set();
+  tracks = tracks.filter((tr) => !seen.has(tr.id));
+  for (const tr of tracks) seen.add(tr.id);
+  seenIds.set(q, seen);
+  if (seenIds.size > 60) seenIds.delete(seenIds.keys().next().value);
 
   searchState.set(q, { type: type, page: page, nextOffset: off + tracks.length });
   if (searchState.size > 60) searchState.delete(searchState.keys().next().value);
-  return { tracks: tracks, more: more && tracks.length > 0 };
+  return { tracks: tracks, more: (more || ytmState.has(q)) && tracks.length > 0 };
 }
 
 // 时长：myhkw 的搜索结果里没有 duration 字段，
@@ -429,10 +447,9 @@ function ytmTrack(vid, title, artist, album, durMs) {
   return tr;
 }
 
-async function ytmSearch(query, limit) {
+async function ytmPost(body) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 9000);
-  let r;
   try {
     const res = await fetch(YTM_SEARCH_URL, {
       method: "POST",
@@ -442,14 +459,17 @@ async function ytmSearch(query, limit) {
         origin: "https://music.youtube.com",
         "x-origin": "https://music.youtube.com",
       },
-      body: JSON.stringify({ context: { client: YTM_CLIENT }, query: query, params: YTM_SONGS }),
+      body: JSON.stringify(body),
       signal: ctrl.signal,
     });
     if (!res.ok) throw new Error("ytm " + res.status);
-    r = await res.json();
+    return await res.json();
   } finally {
     clearTimeout(timer);
   }
+}
+
+function ytmParse(r, limit) {
   const rows = ytmFind(r, "musicResponsiveListItemRenderer", []);
   const out = [];
   const seen = new Set();
@@ -477,7 +497,39 @@ async function ytmSearch(query, limit) {
     out.push(ytmTrack(vid, title, artist, album, dur));
     if (out.length >= limit) break;
   }
-  return out;
+  let token = "";
+  for (const c of ytmFind(r, "nextContinuationData", [])) {
+    if (c && c.continuation) {
+      token = String(c.continuation);
+      break;
+    }
+  }
+  return { tracks: out, token: token };
+}
+
+// 每个查询的 YouTube Music 翻页 token（下一页靠它，一次 20 条）
+const ytmState = new Map();
+
+async function ytmSearch(query, limit) {
+  const r = await ytmPost({ context: { client: YTM_CLIENT }, query: query, params: YTM_SONGS });
+  const p = ytmParse(r, limit);
+  if (p.token) {
+    ytmState.set(query, p.token);
+    if (ytmState.size > 30) ytmState.delete(ytmState.keys().next().value);
+  } else {
+    ytmState.delete(query);
+  }
+  return p.tracks;
+}
+
+async function ytmMore(query, limit) {
+  const token = ytmState.get(query);
+  if (!token) return [];
+  const r = await ytmPost({ context: { client: YTM_CLIENT }, continuation: token });
+  const p = ytmParse(r, limit);
+  if (p.token) ytmState.set(query, p.token);
+  else ytmState.delete(query);
+  return p.tracks;
 }
 
 async function ytSearch(query, limit) {
@@ -933,5 +985,5 @@ try {
 } catch (e) {}
 
 try {
-  dbg("boot v0.4.1 fetch=" + typeof fetch + " host.spawn=" + typeof host.spawn);
+  dbg("boot v0.4.2 fetch=" + typeof fetch + " host.spawn=" + typeof host.spawn);
 } catch (e) {}
