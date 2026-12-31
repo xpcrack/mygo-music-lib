@@ -1,7 +1,7 @@
 {
   "id": "my-lib",
   "name": "SongVault",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "minAppVersion": "0.1.8",
   "main": "index.js",
   "playback": "stream",
@@ -18,11 +18,6 @@
     ]
   },
   "settings": [
-    {
-      "key": "quality",
-      "label": "Download quality (lossless / high / standard)",
-      "help": "默认无损：优先 FLAC，没有 FLAC 时回退最高音质 MP3(320)。可改为 high(MP3 320) 或 standard(MP3 128)。"
-    },
     {
       "key": "sshHost",
       "label": "Vault SSH host (leave empty = save on this Mac)",
@@ -47,11 +42,6 @@
   "navigation": [
     {
       "builtin": "liked"
-    },
-    {
-      "title": "Charts",
-      "page": "charts",
-      "icon": "star"
     }
   ]
 }
