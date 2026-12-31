@@ -1,6 +1,6 @@
-// SongVault — MyGo Music 插件 v0.3.0
+// SongVault — MyGo Music 插件 v0.4.0
 // 统一收藏清单（插件自持）+ 点赞自动下载 + 可选远程保险库（音乐留 PC）。
-// 数据源：flac.music.hi.cn 的 myhkw 平台（wy / kw 两路）。
+// 数据源：flac.music.hi.cn 的 myhkw 平台（wy / kw 两路）+ YouTube（yt-dlp，补下架/无版权的歌）。
 // 注意：上游已弃用平台的旧直连（wyy 已挂）；搜索 / 取流都要带 UA + Referer。
 
 const API_BASE = "https://flac.music.hi.cn/ajax.php?act=";
@@ -172,12 +172,37 @@ export async function search({ query, kind, offset }) {
     }
   }
 
-  const tracks = [];
+  let tracks = [];
   for (const it of list) {
     const tr = songToTrack(it);
     if (tr) tracks.push(tr);
   }
   await fillDurations(tracks);
+
+  // 第一页顺带查 YouTube：国内聚合站没有的歌（被下架 / 无版权）也能搜到。
+  // 如果聚合站的结果里没有一条同时命中所有关键词（比如搜「李志」只有翻唱），
+  // 就把 YouTube 的结果排在前面。
+  if (off === 0) {
+    let yt = [];
+    try {
+      yt = await ytSearch(q, 10);
+    } catch (e) {
+      dbg("yt search: " + ((e && e.message) || e));
+    }
+    if (yt.length) {
+      const tokens = q.toLowerCase().split(/\s+/).filter(Boolean);
+      // 聚合站命中判定：艺人的某个名字（按分隔符切词）正好是查询词之一，或歌名正好等于查询词
+      // （"李志" 命不中 "李志辉" 这种子串）
+      const artistHit = tracks.some((tr) => {
+        const ar = ((tr.artists && tr.artists[0] && tr.artists[0].name) || "").toLowerCase();
+        const words = ar.split(/[\s,，、&/+]+/).filter(Boolean);
+        return words.some((w) => tokens.indexOf(w) >= 0);
+      });
+      const nameExact = tracks.some((tr) => String(tr.name || "").toLowerCase().trim() === q.toLowerCase());
+      tracks = artistHit || nameExact ? tracks.concat(yt) : yt.concat(tracks);
+    }
+  }
+
   searchState.set(q, { type: type, page: page, nextOffset: off + tracks.length });
   if (searchState.size > 60) searchState.delete(searchState.keys().next().value);
   return { tracks: tracks, more: more && tracks.length > 0 };
@@ -222,6 +247,189 @@ async function fillDurations(tracks) {
   }
 }
 
+// ===================== YouTube 源（yt-dlp） =====================
+// 国内聚合站没有的歌（被下架 / 无版权）走 YouTube：id 形如 "yt:<videoId>"。
+// 搜索用 ytsearch（flat playlist，一两秒）；播放取 140(m4a) 直链；
+// 点赞下载用 yt-dlp 转成 mp3 再放进保险库（远端就 ssh 送过去）。
+const YT_PREFIX = "yt:";
+const YTDLP_PLACES = ["/opt/homebrew/bin/yt-dlp", "/usr/local/bin/yt-dlp", "/usr/bin/yt-dlp", "yt-dlp"];
+const NODE_PLACES = ["/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"];
+const FFMPEG_PLACES = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"];
+let YTDLP = "";
+let NODE_BIN = "";
+let FFMPEG = "";
+
+function ytVideoId(id) {
+  const s = String(id == null ? "" : id);
+  return s.indexOf(YT_PREFIX) === 0 ? s.slice(YT_PREFIX.length) : "";
+}
+
+async function probeProgram(places, flag) {
+  for (const p of places) {
+    let proc;
+    try {
+      proc = host.spawn(p, [flag]);
+    } catch (e) {
+      continue;
+    }
+    try {
+      proc.closeStdin();
+    } catch (e) {}
+    try {
+      while ((await proc.readLine()) !== null) {}
+      if ((await proc.wait()) === 0) return p;
+    } catch (e) {}
+  }
+  return "";
+}
+
+async function ytTools() {
+  if (!YTDLP) YTDLP = await probeProgram(YTDLP_PLACES, "--version");
+  if (!NODE_BIN) NODE_BIN = await probeProgram(NODE_PLACES, "--version");
+  if (!FFMPEG) FFMPEG = await probeProgram(FFMPEG_PLACES, "-version");
+  return { ytdlp: YTDLP, node: NODE_BIN, ffmpeg: FFMPEG };
+}
+
+// cookies：优先设置里的 ytCookies；否则用同级 youtube-music 插件导出的 cookies.txt
+function ytCookies() {
+  try {
+    const s = String(host.setting("ytCookies") || "").trim();
+    if (s) return s;
+  } catch (e) {}
+  const dd = String(host.dataDir || host.dir || "");
+  const parent = dd.replace(/[\\/][^\\/]+[\\/]?$/, "");
+  return parent ? parent + "/youtube-music/cookies.txt" : "";
+}
+
+// 跑一次 yt-dlp，返回 { code, out, err }；带 cookies 失败且报 cookie 错时自动不带重试。
+async function ytRun(args, timeoutMs) {
+  const tools = await ytTools();
+  if (!tools.ytdlp) throw fail("setup", "没找到 yt-dlp（brew install yt-dlp 或 pip install yt-dlp）");
+  const base = ["--no-warnings", "--no-playlist"];
+  if (tools.node) base.push("--js-runtimes", "node:" + tools.node);
+  const ck = ytCookies();
+  const once = async (withCk) => {
+    const a = base.concat(withCk && ck ? ["--cookies", ck] : [], args);
+    const proc = host.spawn(tools.ytdlp, a);
+    const out = [];
+    let killed = false;
+    const timer = setTimeout(() => {
+      killed = true;
+      try {
+        proc.kill();
+      } catch (e) {}
+    }, Math.max(2000, timeoutMs || 20000));
+    try {
+      for (;;) {
+        const line = await proc.readLine();
+        if (line === null || line === undefined) break;
+        out.push(line);
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+    const code = await proc.wait();
+    let err = "";
+    try {
+      err = String((await proc.errorOutput()) || "");
+    } catch (e) {}
+    return { code: code, out: out, err: err, killed: killed };
+  };
+  let r = await once(true);
+  // 只有 cookies 文件本身读不了才去掉 cookies 重试；别把 bot 校验的提示当成 cookie 问题
+  if (r.code !== 0 && ck && /(Netscape|unable to open|no such file|cookies file)/i.test(r.err)) r = await once(false);
+  return r;
+}
+
+function ytTrack(vid, title, channel, dur) {
+  const tid = YT_PREFIX + vid;
+  const tr = {
+    id: tid,
+    name: String(title || vid).replace(/\s+/g, " ").trim(),
+    artists: [{ id: "", name: String(channel || "YouTube").replace(/\s+/g, " ").trim(), imageUrl: "" }],
+    album: { id: "", name: "YouTube", imageUrl: "https://i.ytimg.com/vi/" + vid + "/hqdefault.jpg" },
+    duration: Math.round((Number(dur) || 0) * 1000),
+    url: "",
+    unavailable: false,
+  };
+  KNOWN.set(tid, tr);
+  if (KNOWN.size > 800) KNOWN.delete(KNOWN.keys().next().value);
+  return tr;
+}
+
+async function ytSearch(query, limit) {
+  const r = await ytRun(
+    ["--flat-playlist", "--skip-download", "--print", "%(id)s\t%(title)s\t%(channel)s\t%(duration)s", "ytsearch" + limit + ":" + query],
+    9000
+  );
+  if (r.code !== 0) {
+    dbg("yt search failed: " + String(r.err).slice(-160));
+    return [];
+  }
+  const out = [];
+  for (const line of r.out) {
+    const p = String(line).split("\t");
+    const vid = p[0] || "";
+    if (!/^[A-Za-z0-9_-]{6,20}$/.test(vid)) continue;
+    out.push(ytTrack(vid, p[1], p[2], p[3]));
+  }
+  return out;
+}
+
+// 直链会被 googlevideo 403（TV 客户端签的链接要带 range 参数），
+// 所以播放改成先用 yt-dlp 落到本机缓存文件，返回 file:// 让 App 直接播。
+const YT_FILES = new Map(); // videoId → 本地缓存文件
+
+function ytCacheDir() {
+  return String(host.dataDir || host.dir || ".") + "/yt-cache";
+}
+
+function fileURL(p) {
+  const parts = String(p).split("/");
+  return "file://" + parts.map((s, i) => (i === 0 ? s : encodeURIComponent(s))).join("/");
+}
+
+async function runScript(cmd, args, timeoutMs) {
+  const proc = host.spawn(cmd, args);
+  const out = [];
+  const timer = setTimeout(() => {
+    try {
+      proc.kill();
+    } catch (e) {}
+  }, Math.max(2000, timeoutMs || 25000));
+  try {
+    for (;;) {
+      const line = await proc.readLine();
+      if (line === null || line === undefined) break;
+      out.push(line);
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+  const code = await proc.wait();
+  let err = "";
+  try {
+    err = String((await proc.errorOutput()) || "");
+  } catch (e) {}
+  return { code: code, out: out, err: err };
+}
+
+async function ytPlayable(videoId) {
+  const cached = YT_FILES.get(videoId);
+  if (cached) return { url: fileURL(cached), type: "m4a", quality: "high" };
+  const tools = await ytTools();
+  if (!tools.ytdlp) throw fail("setup", "没找到 yt-dlp（brew install yt-dlp）");
+  const out = ytCacheDir() + "/" + videoId + ".m4a";
+  const r = await runScript("bin/yt-get.sh", [out, videoId, ytCookies(), tools.ytdlp, tools.node, tools.ffmpeg, "m4a"], 22000);
+  if (r.code !== 0) {
+    const why = (r.out && r.out.length ? r.out[r.out.length - 1] : "") || r.err;
+    throw fail("unavailable", "YouTube 取流失败: " + String(why).slice(0, 160));
+  }
+  if (YT_FILES.size > 60) YT_FILES.delete(YT_FILES.keys().next().value);
+  YT_FILES.set(videoId, out);
+  return { url: fileURL(out), type: "m4a", quality: "high" };
+}
+
 // 搜索框下拉建议：只需快（wy 单路、4s 超时）
 export async function suggest({ query } = {}) {
   const q = String(query == null ? "" : query).trim();
@@ -246,6 +454,7 @@ export async function suggest({ query } = {}) {
 // 用收藏快照（歌名 + 艺人）重新搜一次，拿新的 time/sign。
 // time/sign 会过期，所以播放/下载收藏歌时要能刷新。
 async function findRaw(id, force) {
+  if (ytVideoId(id)) return null;
   if (!force) {
     const r = RAW.get(id);
     if (r) return r;
@@ -280,6 +489,8 @@ async function findRaw(id, force) {
 
 async function getPlayable(id) {
   const key = String(id == null ? "" : id);
+  const vid = ytVideoId(key);
+  if (vid) return ytPlayable(vid);
   let raw = RAW.get(key);
   if (!raw) raw = await findRaw(key, false);
   if (!raw) throw fail("unavailable", "找不到这首歌的取流信息，请重新搜索一次");
@@ -298,6 +509,7 @@ async function getPlayable(id) {
 
 export async function lyrics({ id }) {
   const key = String(id == null ? "" : id);
+  if (ytVideoId(key)) return { lrc: "" };
   let raw = RAW.get(key) || (await findRaw(key, false));
   if (!raw) return { lrc: "" };
   try {
@@ -473,6 +685,11 @@ function fileNameFor(id, type) {
 
 async function downloadJob(job) {
   patchRecord(job.id, { status: "downloading", error: "" });
+  const vid = ytVideoId(job.id);
+  if (vid) {
+    await downloadYtJob(job, vid);
+    return;
+  }
   let st;
   try {
     st = await getPlayable(job.id);
@@ -517,6 +734,48 @@ async function downloadJob(job) {
   }
 }
 
+// YouTube 曲目：yt-dlp 转 mp3 → 本机 downloadDir 或 ssh 送到远端保险库
+async function downloadYtJob(job, videoId) {
+  const tools = await ytTools();
+  if (!tools.ytdlp) {
+    patchRecord(job.id, { status: "failed", error: "没找到 yt-dlp" });
+    return;
+  }
+  const name = relPathFor(job.track, "mp3");
+  const remote = remoteConfig();
+  const ck = ytCookies();
+  let proc;
+  try {
+    if (remote) {
+      proc = host.spawn("bin/fetch-yt-remote.sh", [remote.hostName, remote.dir, name, videoId, ck, tools.ytdlp, tools.node, tools.ffmpeg]);
+    } else {
+      proc = host.spawn("bin/fetch-yt.sh", [downloadDir() + "/" + name, videoId, ck, tools.ytdlp, tools.node, tools.ffmpeg]);
+    }
+  } catch (e) {
+    patchRecord(job.id, { status: "failed", error: "启动下载失败: " + String((e && e.message) || e) });
+    return;
+  }
+  for (;;) {
+    const line = await proc.readLine();
+    if (line === null || line === undefined) break;
+    console.log("fetch-yt:", line);
+  }
+  const code = await proc.wait();
+  if (code === 0) {
+    if (remote) {
+      patchRecord(job.id, { status: "downloaded", via: "remote", remote: name, file: "", type: "mp3", quality: "high" });
+    } else {
+      patchRecord(job.id, { status: "downloaded", via: "local", file: downloadDir() + "/" + name, type: "mp3", quality: "high" });
+    }
+  } else {
+    let why = "";
+    try {
+      why = String((await proc.errorOutput()) || "");
+    } catch (e) {}
+    patchRecord(job.id, { status: "failed", error: "下载失败" + (why ? ": " + why.slice(0, 200) : "") });
+  }
+}
+
 // 播放：收藏过且已下好 → 播保险库里的那一份；否则走在线源。
 export async function stream({ id, quality }) {
   try {
@@ -551,5 +810,5 @@ try {
 } catch (e) {}
 
 try {
-  dbg("boot v0.3.0 fetch=" + typeof fetch + " host.spawn=" + typeof host.spawn);
+  dbg("boot v0.4.0 fetch=" + typeof fetch + " host.spawn=" + typeof host.spawn);
 } catch (e) {}

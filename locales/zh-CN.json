@@ -14,5 +14,7 @@
   "远端下载目录，默认 /data/music": "远端下载目录，默认 /data/music",
   "Vault base URL": "保险库播放地址",
   "远端文件的 http 地址前缀（播放用）。例：http://100.64.0.1:8899": "远端文件的 http 地址前缀（播放用）。例：http://100.64.0.1:8899",
+  "YouTube cookies file": "YouTube cookies 文件",
+  "yt-dlp 用的 Netscape cookies.txt 路径。留空 = 用同级 youtube-music 插件导出的 cookies.txt。": "yt-dlp 用的 Netscape cookies.txt 路径。留空 = 用同级 youtube-music 插件导出的 cookies.txt。",
   "SongVault": "SongVault"
 }

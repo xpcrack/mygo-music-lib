@@ -1,7 +1,7 @@
 {
   "id": "my-lib",
   "name": "SongVault",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "minAppVersion": "0.1.8",
   "main": "index.js",
   "playback": "stream",
@@ -14,7 +14,11 @@
       "kuwo.cn"
     ],
     "process": [
-      "bin/*"
+      "bin/*",
+      "yt-dlp",
+      "/opt/homebrew/bin/yt-dlp",
+      "/usr/local/bin/yt-dlp",
+      "/usr/bin/yt-dlp"
     ]
   },
   "settings": [
@@ -37,6 +41,11 @@
       "key": "downloadDir",
       "label": "Download folder",
       "help": "留空 = 插件数据目录下的 downloads/。想放到固定文件夹（如外置盘）就填绝对路径。"
+    },
+    {
+      "key": "ytCookies",
+      "label": "YouTube cookies file",
+      "help": "yt-dlp 用的 Netscape cookies.txt 路径。留空 = 用同级 youtube-music 插件导出的 cookies.txt。"
     }
   ],
   "navigation": [

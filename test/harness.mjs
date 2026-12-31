@@ -28,7 +28,7 @@ const store = new Map();
 
 // host.spawn 的 node 版替身：直接起子进程，暴露 readLine/wait/errorOutput
 function spawnStub(command, args = []) {
-  const cmdPath = command.includes("/") ? path.join(PLUGIN_DIR, command) : command;
+  const cmdPath = command.startsWith("/") ? command : command.includes("/") ? path.join(PLUGIN_DIR, command) : command;
   const child = spawnProc(cmdPath, args, { cwd: PLUGIN_DIR });
   const lines = [];
   let buf = "";
@@ -47,6 +47,12 @@ function spawnStub(command, args = []) {
   });
   child.stderr.on("data", (d) => {
     errOut += d.toString();
+  });
+  child.on("error", (e) => {
+    errOut += String((e && e.message) || e);
+    ended = true;
+    while (lineWaiters.length) lineWaiters.shift()(null);
+    if (waiter) waiter(1);
   });
   child.on("close", () => {
     if (buf) lines.push(buf);
