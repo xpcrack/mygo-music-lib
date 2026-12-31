@@ -48,6 +48,21 @@ function fail(code, message) {
   return e;
 }
 
+// 轻量调试环：出错时把原因写进插件 storage 的 "dbg" 键（最多 30 条），
+// 方便在真机上看不到控制台时排查（读 plugin-data/<id>/storage.json）。
+function dbg(msg) {
+  try {
+    const a = host.storage.get("dbg");
+    const arr = Array.isArray(a) ? a : [];
+    arr.push(new Date().toISOString().slice(11, 19) + " " + String(msg).slice(0, 260));
+    while (arr.length > 30) arr.shift();
+    host.storage.set("dbg", arr);
+  } catch (e) {}
+  try {
+    console.log("[SongVault]", msg);
+  } catch (e) {}
+}
+
 // 表单编码（不依赖 URLSearchParams）
 function enc(params) {
   return Object.keys(params)
@@ -76,18 +91,25 @@ async function api(act, params, timeoutMs) {
       signal: ctrl.signal,
     });
   } catch (e) {
-    throw fail("unavailable", act + ": " + ((e && e.message) || e));
+    const msg = act + ": " + ((e && e.message) || e);
+    dbg("api " + msg);
+    throw fail("unavailable", msg);
   } finally {
     clearTimeout(timer);
   }
-  if (!res.ok) throw fail("unavailable", act + ": HTTP " + res.status);
+  if (!res.ok) {
+    dbg("api " + act + ": HTTP " + res.status);
+    throw fail("unavailable", act + ": HTTP " + res.status);
+  }
   let json;
   try {
     json = await res.json();
   } catch (e) {
+    dbg("api " + act + ": invalid JSON");
     throw fail("unavailable", act + ": invalid JSON");
   }
   if (!json || json.code !== 0) {
+    dbg("api " + act + ": code=" + (json && json.code) + " " + ((json && json.msg) || ""));
     throw fail("unavailable", (json && json.msg) || act + " failed");
   }
   return json.data;
@@ -225,6 +247,7 @@ async function fetchRange(platform, keyword, start, count, remain) {
       try {
         d = await apiRetry("search", { platform: platform, keyword: keyword, page: p, size: PAGE }, undefined, 3, remain);
       } catch (e) {
+        dbg("search " + platform + " failed: " + ((e && e.message) || e));
         break; // 某站失败不影响另一站
       }
       list = (d && d.list) || [];
@@ -927,6 +950,15 @@ async function downloadJob(job) {
 
 // 播放：收藏过且已下好 → 播保险库里的那一份；否则走在线源。
 export async function stream({ id, quality }) {
+  try {
+    return await streamPick({ id, quality });
+  } catch (e) {
+    dbg("stream " + id + " failed: " + ((e && e.message) || e));
+    throw e;
+  }
+}
+
+async function streamPick({ id, quality }) {
   const rec = loadLiked().find((r) => r.id === String(id));
   if (rec && rec.status === "downloaded") {
     if (rec.via === "remote" && rec.remote) {
@@ -948,3 +980,5 @@ try {
     if (r && r.status !== "downloaded") queueDownload(r);
   }
 } catch (e) {}
+
+try { dbg("boot fetch=" + typeof fetch + " host.fetch=" + typeof host.fetch + " host.spawn=" + typeof host.spawn); } catch (e) {}
