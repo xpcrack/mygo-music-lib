@@ -177,9 +177,49 @@ export async function search({ query, kind, offset }) {
     const tr = songToTrack(it);
     if (tr) tracks.push(tr);
   }
+  await fillDurations(tracks);
   searchState.set(q, { type: type, page: page, nextOffset: off + tracks.length });
   if (searchState.size > 60) searchState.delete(searchState.keys().next().value);
   return { tracks: tracks, more: more && tracks.length > 0 };
+}
+
+// 时长：myhkw 的搜索结果里没有 duration 字段，
+// wy 的 id 就是网易云歌曲 id，用网易云公开的 song detail 批量补上（一次请求 20 个）。
+async function fillDurations(tracks) {
+  const ids = [];
+  for (const tr of tracks) {
+    const sid = String(tr.id).split(":").pop();
+    if (typeOfId(tr.id) === "wy" && /^\d+$/.test(sid)) ids.push(Number(sid));
+  }
+  if (!ids.length) return;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 4000);
+  try {
+    const res = await fetch("https://music.163.com/api/v3/song/detail", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "User-Agent": UA,
+        Referer: "https://music.163.com/",
+      },
+      body: "c=" + encodeURIComponent(JSON.stringify(ids.map((id) => ({ id: id })))),
+      signal: ctrl.signal,
+    });
+    if (!res.ok) return;
+    const j = await res.json();
+    const map = new Map();
+    for (const so of (j && j.songs) || []) {
+      const dt = Number(so && so.dt);
+      if (dt > 0) map.set(String(so.id), dt);
+    }
+    for (const tr of tracks) {
+      const sid = String(tr.id).split(":").pop();
+      if (map.has(sid)) tr.duration = map.get(sid);
+    }
+  } catch (e) {
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // 搜索框下拉建议：只需快（wy 单路、4s 超时）

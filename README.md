@@ -54,6 +54,7 @@ Mac 磁盘小、PC 硬盘大：可以把 mp3/flac 全放 PC，Mac 上一个字�
 ## 已知边界
 
 - `bin/fetch.sh` 依赖 `/bin/sh` + `curl`（macOS / Linux 自带）；Windows 不支持
+- 时长：myhkw 搜索结果里没有 duration，wy 的 id 就是网易云 id，用 music.163.com 的 song/detail 批量补（一次 20 个）
 - 上游是第三方聚合站：只提供 MP3（`getUrl` 传 flac 会报「仅支持 MP3 音频」）；
   取流要用搜索结果里的 `time`/`sign`（会过期，插件会在播放/下载时按歌名重搜刷新）；
   部分关键词被上游屏蔽（实测 `周杰伦` 两路都返回 0，`七里香`/`稻香`/`邓紫棋` 正常）
