@@ -1,4 +1,4 @@
-// SongVault — MyGo Music 插件 v0.5.1
+// SongVault — MyGo Music 插件 v0.6.0
 // 统一收藏清单（插件自持）+ 点赞自动下载 + 可选远程保险库（音乐留 PC）。
 // 数据源：flac.music.hi.cn 的 myhkw 平台（wy / kw 两路）+ YouTube（yt-dlp，补下架/无版权的歌）。
 // 注意：上游已弃用平台的旧直连（wyy 已挂）；搜索 / 取流都要带 UA + Referer。
@@ -730,6 +730,8 @@ export async function artist({ id }) {
   const header = ytmHeader(r);
   const name = header ? ytmTextRuns(header.title) : "";
   const me = { id: bid, name: name || bid, imageUrl: header ? ytmThumbs(header) : "" };
+  me.following = loadFollowed().some((a) => a.id === bid);
+  if (me.name && me.name !== bid) ARTIST_INFO.set(bid, { id: bid, name: me.name, imageUrl: me.imageUrl });
   const ctx = { artists: [me], album: null };
 
   // 首页只有 5 首「热门歌曲」；shelf 的 bottomEndpoint 才是完整歌曲列表（一首带时长）
@@ -1060,6 +1062,118 @@ export function isLiked({ ids } = {}) {
   return out;
 }
 
+// ===================== 关注的歌手（收藏歌手 → 侧栏入口 = 他的点赞歌单） =====================
+// App 的侧栏把插件 `playlists()` 里 mine:true 的条目列在 "My Playlists" 下，
+// 所以每位关注的歌手做成一个虚拟歌单（id = "artist:<browseId>"），点开就是该歌手名下我点过赞的歌。
+const FOLLOW_KEY = "followed";
+const ARTIST_PL = "artist:";
+const ARTIST_INFO = new Map(); // browseId → {id,name,imageUrl}
+
+function loadFollowed() {
+  try {
+    const v = host.storage.get(FOLLOW_KEY);
+    return Array.isArray(v) ? v : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function saveFollowed(list) {
+  try {
+    host.storage.set(FOLLOW_KEY, list);
+  } catch (e) {}
+}
+
+function nameKey(s) {
+  return String(s == null ? "" : s).toLowerCase().replace(/\s+/g, "");
+}
+
+// 某歌手名下我点过赞的歌：先按歌手 id（YouTube 的 UC…）匹配，再按名字兜底（聚合站的歌没 id）
+export function likedByArtist(ar) {
+  const id = String((ar || {}).id || "");
+  const nk = nameKey((ar || {}).name);
+  const out = [];
+  for (const r of loadLiked()) {
+    const tr = (r || {}).track;
+    if (!tr) continue;
+    const arts = Array.isArray(tr.artists) ? tr.artists : [];
+    const hit = arts.some((a) => (id && String((a || {}).id || "") === id) || (nk && nameKey((a || {}).name) === nk));
+    if (hit) out.push(tr);
+  }
+  return out;
+}
+
+export async function followArtist({ id, on } = {}) {
+  const aid = String(id == null ? "" : id).trim();
+  if (!aid) throw fail("unavailable", "没有歌手 id");
+  const list = loadFollowed();
+  const i = list.findIndex((a) => a.id === aid);
+  if (!on) {
+    if (i >= 0) {
+      list.splice(i, 1);
+      saveFollowed(list);
+    }
+    return;
+  }
+  if (i >= 0) return;
+  let info = ARTIST_INFO.get(aid) || null;
+  if (!info || !info.name || info.name === aid) {
+    try {
+      const r = await ytmApi("browse", { context: { client: YTM_CLIENT }, browseId: aid });
+      const header = ytmHeader(r);
+      info = {
+        id: aid,
+        name: (header && ytmTextRuns(header.title)) || (info && info.name) || aid,
+        imageUrl: (header && ytmThumbs(header)) || (info && info.imageUrl) || "",
+      };
+    } catch (e) {
+      if (!info) info = { id: aid, name: aid, imageUrl: "" };
+    }
+  }
+  list.unshift({ id: aid, name: info.name, imageUrl: info.imageUrl || "" });
+  saveFollowed(list);
+  ARTIST_INFO.set(aid, info);
+}
+
+// 侧栏 "My Playlists"：每位关注的歌手一个入口
+export function playlists() {
+  return loadFollowed().map((a) => ({
+    id: ARTIST_PL + a.id,
+    name: a.name || a.id,
+    imageUrl: a.imageUrl || "",
+    mine: true,
+    trackCount: likedByArtist(a).length,
+  }));
+}
+
+// 点开侧栏里的歌手 = 他名下我点赞过的歌
+export function playlist({ id } = {}) {
+  const pid = String(id == null ? "" : id);
+  if (pid.indexOf(ARTIST_PL) !== 0) throw fail("unavailable", "没有这个歌单");
+  const aid = pid.slice(ARTIST_PL.length);
+  const ar = loadFollowed().find((a) => a.id === aid) || { id: aid, name: "" };
+  const tracks = likedByArtist(ar);
+  return {
+    id: pid,
+    name: ar.name || aid,
+    imageUrl: ar.imageUrl || "",
+    mine: true,
+    trackCount: tracks.length,
+    tracks: tracks,
+  };
+}
+
+// 侧栏里右键删除这些虚拟歌单 = 取消关注
+export function deletePlaylist({ id } = {}) {
+  const pid = String(id == null ? "" : id);
+  if (pid.indexOf(ARTIST_PL) === 0) {
+    const aid = pid.slice(ARTIST_PL.length);
+    saveFollowed(loadFollowed().filter((a) => a.id !== aid));
+    return;
+  }
+  throw fail("unavailable", "没有这个歌单");
+}
+
 export async function like({ id, on } = {}) {
   const key = String(id == null ? "" : id);
   if (!key) return;
@@ -1316,5 +1430,5 @@ try {
 } catch (e) {}
 
 try {
-  dbg("boot v0.5.1 fetch=" + typeof fetch + " host.spawn=" + typeof host.spawn);
+  dbg("boot v0.6.0 fetch=" + typeof fetch + " host.spawn=" + typeof host.spawn);
 } catch (e) {}

@@ -60,6 +60,14 @@ YouTube Music 的 innertube 还有 `browse` 接口，所以能像主流音乐软
 - 搜索 tab 的 `kind: "artists"` / `"albums"` 也走 YouTube Music（聚合站只有歌）；专辑 tab 同样按年份倒序
 - 聚合站（网易云）来的歌没有艺人/专辑 id，歌手名不可点
 
+### 收藏歌手 → 侧栏入口
+
+点歌手页的「关注」会调插件 `followArtist({id,on})`，关注的歌手存在插件 storage（键 `followed`）；同时导出 `playlists()` 把每位关注的歌手做成一个 `mine: true` 的虚拟歌单（id `artist:<browseId>`），App 会把它列在侧栏 **My Playlists** 下：
+
+- 点侧栏里的歌手 = `playlist({id})` → 该歌手名下**我点过赞的歌**（先按艺人 id `UC…` 匹配，再按艺人名兜底，兼容聚合站来的歌）
+- 侧栏右键删除该条目 → `deletePlaylist` = 取消关注；歌手页「Following」也能取消
+- App 的侧栏清单是缓存的（`loadMine` 只在启动 / 窗口切回前台超过 30 秒 / 歌单变动时跑），所以刚点完关注要切一下别的窗口再回来，侧栏才刷新
+
 依赖（都在本机，插件用 `host.spawn` 起）：
 
 | 工具 | 用途 | 找不到时 |

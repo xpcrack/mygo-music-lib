@@ -140,5 +140,33 @@ check(alp.tracks.length > 0, "曲目", String(alp.tracks.length));
 check(alp.tracks.every((t) => t.duration > 0), "每首都有时长");
 check(alp.tracks.every((t) => t.album.id === alid && t.album.name === alp.album.name), "曲目回填专辑");
 
+console.log("== 5. 关注歌手 → 侧栏入口（虚拟歌单）+ 他的点赞歌单");
+const fAid = ap.artist.id;
+await mod.followArtist({ id: fAid, on: true });
+check(((store.get("followed") || []).some((a) => a.id === fAid && a.name.indexOf("周杰") === 0)), "followArtist 落盘");
+const ap2 = await mod.artist({ id: fAid });
+check(ap2.artist.following === true, "artist() 返回 following");
+
+// 造 3 条点赞：两条是这个歌手（一条靠 id 匹配、一条只有名字），一条别人
+const mineA = ap.tracks[0];
+const mineB = { id: "wy:1", name: "測試歌", artists: [{ id: "", name: ap.artist.name, imageUrl: "" }], album: { id: "", name: "", imageUrl: "" }, duration: 1000 };
+const other = { id: "yt:other1", name: "别人的歌", artists: [{ id: "UCotherxxxxxxxxxxxxxxxxxx", name: "別人", imageUrl: "" }], album: { id: "", name: "", imageUrl: "" }, duration: 1000 };
+store.set("liked", [{ id: mineA.id, track: mineA, addedAt: 1, status: "done" }, { id: mineB.id, track: mineB, addedAt: 2, status: "done" }, { id: other.id, track: other, addedAt: 3, status: "done" }]);
+
+const pls = mod.playlists();
+check(Array.isArray(pls) && pls.length === 1 && pls[0].mine === true, "侧栏有 1 个歌手入口", JSON.stringify(pls.map((p) => p.name)));
+check(pls[0].id === "artist:" + fAid && pls[0].name.indexOf("周杰") === 0 && pls[0].imageUrl, "入口 id/名字/头像", pls[0].id.slice(0, 20));
+check(pls[0].trackCount === 2, "入口曲目数 = 2", String(pls[0].trackCount));
+const pl = mod.playlist({ id: pls[0].id });
+check(pl.tracks.length === 2 && pl.tracks.some((t) => t.id === mineA.id) && pl.tracks.some((t) => t.id === mineB.id), "歌单 = 该歌手我点过赞的歌（id + 名字两种匹配）", pl.tracks.map((t) => t.name).join(" / "));
+check(!pl.tracks.some((t) => t.id === other.id), "不含别人的歌");
+
+mod.deletePlaylist({ id: pls[0].id });
+check(mod.playlists().length === 0, "删除歌单 = 取消关注");
+
+await mod.followArtist({ id: fAid, on: true });
+await mod.followArtist({ id: fAid, on: false });
+check(mod.playlists().length === 0 && (await mod.artist({ id: fAid })).artist.following !== true, "followArtist(on:false) 取消关注");
+
 console.log("\n" + (failures ? "FAILED: " + failures : "ALL PASSED"));
 process.exit(failures ? 1 : 0);
