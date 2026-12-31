@@ -50,6 +50,17 @@ mygo-music://install-plugin?repo=xpcrack/mygo-music-lib
 - **播放**：googlevideo 直链会被 403，所以 `stream()` 先让 `yt-dlp` 把音频（`140` m4a）落到 `plugin-data/my-lib/yt-cache/<videoId>.m4a`，返回 `file://` 给 App 播
 - **点赞下载**：`yt-dlp` 转成 mp3 → 本机 `downloadDir`，或（远程保险库模式）ssh 送过去，文件名同样按 `<艺人>/<专辑>/<歌名>.mp3`
 
+### 歌手页 / 专辑页 / 分类搜索
+
+YouTube Music 的 innertube 还有 `browse` 接口，所以能像主流音乐软件那样点进去看：
+
+- 搜索结果里的 `artists[].id` 是 YouTube 频道 id（`UC…`）、`album.id` 是专辑 id（`MPREb_…`）；App 点歌手名 / 专辑名会调插件导出的 `artist({id})` / `album({id})`
+- `artist(id)` → `{artist:{id,name,imageUrl}, tracks (热门歌曲), albums (专辑货架，含封面/年份)}`
+- `album(id)` → `{album:{id,name,imageUrl,artists,released}, tracks (曲目，含时长)}`
+- 搜索 tab 的 `kind: "artists"` / `"albums"` 也走 YouTube Music（聚合站只有歌）
+- 歌手页「热门歌曲」那几行 YouTube Music 没给时长（`duration` 为 0）；点进专辑页就有时长
+- 聚合站（网易云）来的歌没有艺人/专辑 id，歌手名不可点
+
 依赖（都在本机，插件用 `host.spawn` 起）：
 
 | 工具 | 用途 | 找不到时 |
@@ -115,6 +126,9 @@ VAULT_SSH=my-pc VAULT_DIR=/data/music VAULT_URL=http://100.64.0.1:8899 node test
 
 # YouTube 源：搜索 → stream(file:// m4a) → 点赞下载 mp3 → 保险库
 YT_COOKIES=/path/to/cookies.txt node test/yt-harness.mjs
+
+# YouTube Music 歌手页/专辑页/分类搜索（只走 network，不下载）
+node test/yt-pages.mjs
 ```
 
 `test/harness.mjs` / `test/yt-harness.mjs` 用 `node:child_process` 真起 `bin/*.sh` 和 `yt-dlp`，不需要开 GUI。

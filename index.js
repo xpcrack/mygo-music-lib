@@ -1,4 +1,4 @@
-// SongVault — MyGo Music 插件 v0.4.2
+// SongVault — MyGo Music 插件 v0.5.0
 // 统一收藏清单（插件自持）+ 点赞自动下载 + 可选远程保险库（音乐留 PC）。
 // 数据源：flac.music.hi.cn 的 myhkw 平台（wy / kw 两路）+ YouTube（yt-dlp，补下架/无版权的歌）。
 // 注意：上游已弃用平台的旧直连（wyy 已挂）；搜索 / 取流都要带 UA + Referer。
@@ -141,7 +141,21 @@ export async function search({ query, kind, offset }) {
   kind = kind || "tracks";
   const q = String(query == null ? "" : query).trim();
   const off = Math.max(0, Number(offset) || 0);
-  if (!q || kind !== "tracks") return { [kind]: [], more: false };
+  if (!q) return { [kind]: [], more: false };
+  if (kind === "artists" || kind === "albums") {
+    // 只有 YouTube Music 有歌手/专辑数据；聚合站只有歌
+    let list = [];
+    try {
+      list = kind === "artists" ? await ytmSearchArtists(q, 20) : await ytmSearchAlbums(q, 20);
+    } catch (e) {
+      dbg("ytm " + kind + ": " + ((e && e.message) || e));
+    }
+    const res = {};
+    res[kind] = list;
+    res.more = false;
+    return res;
+  }
+  if (kind !== "tracks") return { [kind]: [], more: false };
   let type = searchType.get(q) || "wy";
   const st = searchState.get(q);
   let page;
@@ -385,11 +399,12 @@ function ytTrack(vid, title, channel, dur) {
   return tr;
 }
 
-// YouTube Music（music.youtube.com）结构化搜索：歌名 / 艺人 / 专辑 / 时长。
-// 匿名就能用（WEB_REMIX 客户端 + params=歌曲 过滤），不需要登录。
-const YTM_SEARCH_URL = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false";
+// YouTube Music（music.youtube.com）结构化数据：搜索 / 歌手页 / 专辑页。
+// 匿名就能用（WEB_REMIX 客户端），不需要登录。
 const YTM_CLIENT = { clientName: "WEB_REMIX", clientVersion: "1.20250101.01.00", hl: "zh-CN", gl: "US" };
-const YTM_SONGS = "EgWKAQIIAWoMEA4QChADEAQQCRAF"; // 搜索过滤：只要「歌曲」
+const YTM_SONGS = "EgWKAQIIAWoMEA4QChADEAQQCRAF"; // 搜索过滤：歌曲
+const YTM_ARTISTS = "EgWKAQIgAWoMEA4QChADEAQQCRAF"; // 搜索过滤：歌手
+const YTM_ALBUMS = "EgWKAQIYAWoMEA4QChADEAQQCRAF"; // 搜索过滤：专辑
 
 function ytmFind(node, key, acc) {
   if (Array.isArray(node)) {
@@ -408,19 +423,8 @@ function ytmRuns(col) {
   return (t.runs || []).map((x) => String(x.text == null ? "" : x.text));
 }
 
-function ytmSegments(runs) {
-  const segs = [];
-  let cur = "";
-  for (const r of runs) {
-    if (r === " • ") {
-      segs.push(cur);
-      cur = "";
-    } else {
-      cur += r;
-    }
-  }
-  segs.push(cur);
-  return segs.map((s) => s.trim()).filter(Boolean);
+function ytmTextRuns(o) {
+  return ((o || {}).runs || []).map((x) => String(x.text == null ? "" : x.text)).join("").trim();
 }
 
 function ytmDurationMs(s) {
@@ -431,13 +435,50 @@ function ytmDurationMs(s) {
   return Math.round(sec * 1000);
 }
 
-function ytmTrack(vid, title, artist, album, durMs) {
+// node 里最大的一张缩略图（thumbnails 是 [{url,width,height},...] 的若干数组）
+function ytmThumbs(node) {
+  let best = "";
+  let bestW = -1;
+  for (const list of ytmFind(node, "thumbnails", [])) {
+    if (!Array.isArray(list)) continue;
+    for (const t of list) {
+      const w = Number((t || {}).width) || 0;
+      if (t && t.url && w >= bestW) {
+        bestW = w;
+        best = String(t.url);
+      }
+    }
+  }
+  return best;
+}
+
+// 一行的所有文本 run（flexColumns + fixedColumns；不同页面列布局不一样，所以按内容找）
+function ytmRowParts(row) {
+  const runs = [];
+  for (const c of row.flexColumns || []) {
+    const t = ((c || {}).musicResponsiveListItemFlexColumnRenderer || {}).text || {};
+    for (const x of t.runs || []) runs.push(x);
+  }
+  for (const c of row.fixedColumns || []) {
+    const t = ((c || {}).musicResponsiveListItemFixedColumnRenderer || {}).text || {};
+    for (const x of t.runs || []) runs.push(x);
+  }
+  return runs;
+}
+
+function ytmRunNav(x) {
+  const be = ((x || {}).navigationEndpoint || {}).browseEndpoint || {};
+  const cfg = ((be.browseEndpointContextSupportedConfigs || {}).browseEndpointContextMusicConfig) || {};
+  return { id: String(be.browseId || ""), type: String(cfg.pageType || "") };
+}
+
+function ytmTrack(vid, title, artists, album, durMs) {
   const tid = YT_PREFIX + vid;
   const tr = {
     id: tid,
     name: title,
-    artists: [{ id: "", name: artist || "YouTube", imageUrl: "" }],
-    album: { id: "", name: album || "", imageUrl: "https://i.ytimg.com/vi/" + vid + "/hqdefault.jpg" },
+    artists: artists,
+    album: album,
     duration: durMs || 0,
     url: "",
     unavailable: false,
@@ -447,11 +488,68 @@ function ytmTrack(vid, title, artist, album, durMs) {
   return tr;
 }
 
-async function ytmPost(body) {
+// 一行 → track：歌名 = 第 1 列；艺人 = 带 browseId(UC…) 的 run；专辑 = 带 MPREb_ 的 run；时长 = m:ss 的 run。
+// 搜索结果 / 歌手页「热门歌曲」/ 专辑页曲目都能用；缺的字段用 ctx 补（歌手页、专辑页）。
+function ytmRowTrack(row, ctx) {
+  const fc = row.flexColumns || [];
+  if (!fc.length) return null;
+  const title = ytmRuns(fc[0]).join("").trim();
+  if (!title) return null;
+  let vid = "";
+  try {
+    vid = String(row.playlistItemData.videoId || "");
+  } catch (e) {}
+  if (!vid) {
+    try {
+      vid = String(row.navigationEndpoint.watchEndpoint.videoId || "");
+    } catch (e) {}
+  }
+  if (!vid) {
+    const r0 = (((((fc[0] || {}).musicResponsiveListItemFlexColumnRenderer || {}).text || {}).runs) || []);
+    for (const x of r0) {
+      try {
+        const v = String(x.navigationEndpoint.watchEndpoint.videoId || "");
+        if (v) {
+          vid = v;
+          break;
+        }
+      } catch (e) {}
+    }
+  }
+  if (!vid) return null;
+
+  const artists = [];
+  const seenA = {};
+  let album = null;
+  let dur = 0;
+  for (const x of ytmRowParts(row)) {
+    const tx = String(x.text == null ? "" : x.text).trim();
+    const nav = ytmRunNav(x);
+    if (nav.type === "MUSIC_PAGE_TYPE_ARTIST" || (nav.id.indexOf("UC") === 0 && nav.id.length >= 20)) {
+      if (nav.id && !seenA[nav.id]) {
+        seenA[nav.id] = 1;
+        artists.push({ id: nav.id, name: tx, imageUrl: "" });
+      }
+      continue;
+    }
+    if (nav.type === "MUSIC_PAGE_TYPE_ALBUM" || nav.id.indexOf("MPREb_") === 0) {
+      if (!album && tx) album = { id: nav.id, name: tx, imageUrl: "" };
+      continue;
+    }
+    if (/^\d{1,2}:\d{2}(:\d{2})?$/.test(tx)) dur = ytmDurationMs(tx);
+  }
+  const cover = ytmThumbs(row) || "https://i.ytimg.com/vi/" + vid + "/hqdefault.jpg";
+  const outArtists = artists.length ? artists : (ctx && ctx.artists) || [{ id: "", name: "YouTube", imageUrl: "" }];
+  const outAlbum = album || (ctx && ctx.album) || { id: "", name: "", imageUrl: "" };
+  if (!outAlbum.imageUrl) outAlbum.imageUrl = cover;
+  return ytmTrack(vid, title, outArtists, outAlbum, dur);
+}
+
+async function ytmApi(endpoint, body) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 9000);
   try {
-    const res = await fetch(YTM_SEARCH_URL, {
+    const res = await fetch("https://music.youtube.com/youtubei/v1/" + endpoint + "?prettyPrint=false", {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -469,49 +567,32 @@ async function ytmPost(body) {
   }
 }
 
+function ytmToken(r) {
+  for (const c of ytmFind(r, "nextContinuationData", [])) {
+    if (c && c.continuation) return String(c.continuation);
+  }
+  return "";
+}
+
 function ytmParse(r, limit) {
   const rows = ytmFind(r, "musicResponsiveListItemRenderer", []);
   const out = [];
   const seen = new Set();
   for (const row of rows) {
-    const fc = row.flexColumns || [];
-    if (fc.length < 2) continue;
-    const title = ytmRuns(fc[0]).join("").trim();
-    const segs = ytmSegments(ytmRuns(fc[1]));
-    if (!title || segs.length < 2) continue;
-    let vid = "";
-    try {
-      vid = row.playlistItemData.videoId;
-    } catch (e) {}
-    if (!vid) {
-      try {
-        vid = row.navigationEndpoint.watchEndpoint.videoId;
-      } catch (e) {}
-    }
-    if (!vid) continue;
-    if (seen.has(vid)) continue;
-    seen.add(vid);
-    let artist = segs[0];
-    let album = segs.length >= 3 ? segs[1] : "";
-    const dur = ytmDurationMs(segs[segs.length - 1]);
-    out.push(ytmTrack(vid, title, artist, album, dur));
+    const tr = ytmRowTrack(row, null);
+    if (!tr || seen.has(tr.id)) continue;
+    seen.add(tr.id);
+    out.push(tr);
     if (out.length >= limit) break;
   }
-  let token = "";
-  for (const c of ytmFind(r, "nextContinuationData", [])) {
-    if (c && c.continuation) {
-      token = String(c.continuation);
-      break;
-    }
-  }
-  return { tracks: out, token: token };
+  return { tracks: out, token: ytmToken(r) };
 }
 
 // 每个查询的 YouTube Music 翻页 token（下一页靠它，一次 20 条）
 const ytmState = new Map();
 
 async function ytmSearch(query, limit) {
-  const r = await ytmPost({ context: { client: YTM_CLIENT }, query: query, params: YTM_SONGS });
+  const r = await ytmApi("search", { context: { client: YTM_CLIENT }, query: query, params: YTM_SONGS });
   const p = ytmParse(r, limit);
   if (p.token) {
     ytmState.set(query, p.token);
@@ -525,11 +606,162 @@ async function ytmSearch(query, limit) {
 async function ytmMore(query, limit) {
   const token = ytmState.get(query);
   if (!token) return [];
-  const r = await ytmPost({ context: { client: YTM_CLIENT }, continuation: token });
+  const r = await ytmApi("search", { context: { client: YTM_CLIENT }, continuation: token });
   const p = ytmParse(r, limit);
   if (p.token) ytmState.set(query, p.token);
   else ytmState.delete(query);
   return p.tracks;
+}
+
+function ytmBrowseId(row, prefix) {
+  let id = "";
+  try {
+    id = String(row.navigationEndpoint.browseEndpoint.browseId || "");
+  } catch (e) {}
+  if (id && (!prefix || id.indexOf(prefix) === 0)) return id;
+  for (const x of ytmRowParts(row)) {
+    const nav = ytmRunNav(x);
+    if (nav.id && (!prefix || nav.id.indexOf(prefix) === 0)) return nav.id;
+  }
+  return "";
+}
+
+async function ytmSearchArtists(query, limit) {
+  const r = await ytmApi("search", { context: { client: YTM_CLIENT }, query: query, params: YTM_ARTISTS });
+  const out = [];
+  const seen = new Set();
+  for (const row of ytmFind(r, "musicResponsiveListItemRenderer", [])) {
+    const fc = row.flexColumns || [];
+    if (!fc.length) continue;
+    const name = ytmRuns(fc[0]).join("").trim();
+    const id = ytmBrowseId(row, "UC");
+    if (!name || !id || seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id: id, name: name, imageUrl: ytmThumbs(row) });
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+async function ytmSearchAlbums(query, limit) {
+  const r = await ytmApi("search", { context: { client: YTM_CLIENT }, query: query, params: YTM_ALBUMS });
+  const out = [];
+  const seen = new Set();
+  for (const row of ytmFind(r, "musicResponsiveListItemRenderer", [])) {
+    const fc = row.flexColumns || [];
+    if (!fc.length) continue;
+    const name = ytmRuns(fc[0]).join("").trim();
+    const id = ytmBrowseId(row, "MPREb_");
+    if (!name || !id || seen.has(id)) continue;
+    seen.add(id);
+    const artists = [];
+    let released = "";
+    for (const x of ytmRowParts(row)) {
+      const tx = String(x.text == null ? "" : x.text).trim();
+      const nav = ytmRunNav(x);
+      if (nav.id.indexOf("UC") === 0 && nav.id.length >= 20) artists.push({ id: nav.id, name: tx, imageUrl: "" });
+      else if (/^\d{4}年?$/.test(tx)) released = tx;
+    }
+    out.push({ id: id, name: name, imageUrl: ytmThumbs(row), artists: artists, released: released });
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+function ytmHeader(r) {
+  for (const k of ["musicResponsiveHeaderRenderer", "musicImmersiveHeaderRenderer", "musicDetailHeaderRenderer", "musicVisualHeaderRenderer"]) {
+    const h = ytmFind(r, k, []);
+    if (h.length) return h[0];
+  }
+  return null;
+}
+
+// 歌手页：名字 / 头像 + 热门歌曲 + 专辑（「专辑」和「单曲和迷你专辑」两个货架）
+export async function artist({ id }) {
+  const bid = String(id == null ? "" : id).trim();
+  if (!bid) throw fail("unavailable", "没有歌手 id");
+  const r = await ytmApi("browse", { context: { client: YTM_CLIENT }, browseId: bid });
+  const header = ytmHeader(r);
+  const name = header ? ytmTextRuns(header.title) : "";
+  const me = { id: bid, name: name || bid, imageUrl: header ? ytmThumbs(header) : "" };
+
+  let tracks = [];
+  for (const s of ytmFind(r, "musicShelfRenderer", [])) {
+    const got = [];
+    for (const row of ytmFind(s, "musicResponsiveListItemRenderer", [])) {
+      const tr = ytmRowTrack(row, { artists: [me], album: null });
+      if (tr) got.push(tr);
+    }
+    if (got.length) {
+      tracks = got.slice(0, 12);
+      break;
+    }
+  }
+
+  const albums = [];
+  const seen = new Set();
+  for (const c of ytmFind(r, "musicCarouselShelfRenderer", [])) {
+    for (const it of c.contents || []) {
+      const two = (it || {}).musicTwoRowItemRenderer;
+      if (!two) continue;
+      const be = (two.navigationEndpoint || {}).browseEndpoint || {};
+      const aid = String(be.browseId || "");
+      if (aid.indexOf("MPREb_") !== 0 || seen.has(aid)) continue;
+      seen.add(aid);
+      const m = ytmTextRuns(two.subtitle).match(/\d{4}/);
+      albums.push({
+        id: aid,
+        name: ytmTextRuns(two.title),
+        imageUrl: ytmThumbs(two),
+        artists: [me],
+        released: m ? m[0] : "",
+      });
+    }
+  }
+  return { artist: me, tracks: tracks, albums: albums };
+}
+
+// 专辑页：专辑信息 + 曲目（这一页的时长在 fixedColumns 里）
+export async function album({ id }) {
+  const bid = String(id == null ? "" : id).trim();
+  if (!bid) throw fail("unavailable", "没有专辑 id");
+  const r = await ytmApi("browse", { context: { client: YTM_CLIENT }, browseId: bid });
+  const header = ytmHeader(r);
+  const name = header ? ytmTextRuns(header.title) : "";
+  const image = header ? ytmThumbs(header) : "";
+  const artists = [];
+  const seenA = {};
+  let released = "";
+  const runs = [];
+  if (header) {
+    for (const list of ytmFind(header, "runs", [])) {
+      for (const x of list || []) runs.push(x);
+    }
+  }
+  for (const x of runs) {
+    const tx = String(x.text == null ? "" : x.text).trim();
+    const nav = ytmRunNav(x);
+    if (nav.id.indexOf("UC") === 0 && nav.id.length >= 20) {
+      if (!seenA[nav.id]) {
+        seenA[nav.id] = 1;
+        artists.push({ id: nav.id, name: tx, imageUrl: "" });
+      }
+    } else if (/^\d{4}年?$/.test(tx)) {
+      released = tx;
+    }
+  }
+  const al = { id: bid, name: name || bid, imageUrl: image, artists: artists, released: released };
+  const tracks = [];
+  const seen = new Set();
+  for (const s of ytmFind(r, "musicShelfRenderer", [])) {
+    for (const row of ytmFind(s, "musicResponsiveListItemRenderer", [])) {
+      const tr = ytmRowTrack(row, { artists: artists, album: al });
+      if (!tr || seen.has(tr.id)) continue;
+      seen.add(tr.id);
+      tracks.push(tr);
+    }
+  }
+  return { album: al, tracks: tracks };
 }
 
 async function ytSearch(query, limit) {
@@ -985,5 +1217,5 @@ try {
 } catch (e) {}
 
 try {
-  dbg("boot v0.4.2 fetch=" + typeof fetch + " host.spawn=" + typeof host.spawn);
+  dbg("boot v0.5.0 fetch=" + typeof fetch + " host.spawn=" + typeof host.spawn);
 } catch (e) {}
