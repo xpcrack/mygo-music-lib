@@ -1,4 +1,4 @@
-// SongVault — MyGo Music 插件 v0.9.1
+// SongVault — MyGo Music 插件 v0.9.2
 // 统一收藏清单（插件自持）+ 点赞自动下载 + 可选远程保险库（音乐留 PC）。
 // 数据源：flac.music.hi.cn 的 myhkw 平台（wy / kw 两路）+ YouTube（yt-dlp，补下架/无版权的歌）。
 // 注意：上游已弃用平台的旧直连（wyy 已挂）；搜索 / 取流都要带 UA + Referer。
@@ -61,7 +61,7 @@ function toSimp(str) {
 function normText(str) {
   let x = toSimp(String(str == null ? "" : str)).toLowerCase();
   x = x.replace(/[（]/g, "(").replace(/[）]/g, ")").replace(/[【\[]/g, "[").replace(/[】\]]/g, "]");
-  x = x.replace(/[^a-z0-9\u4e00-\u9fff()\[\]]+/g, " ");
+  x = x.replace(/[^\p{L}\p{N}()\[\]]+/gu, " "); // 保留所有文字（汉字/假名/韩文/拉丁…），只去标点空白
   return x.replace(/\s+/g, " ").trim();
 }
 
@@ -86,24 +86,24 @@ function songSig(tr) {
   return sig;
 }
 
-// 同一首歌？（宁缺毋滥：翻唱、DJ 版、Live 版不能合并）
+// 同一首歌？（宁缺毋滥：翻唱、DJ 版、Live 版、不同专辑的精选集版本都不合并）
 // 1) 歌名（归一化后）必须一样
-// 2) 两边都有艺人 → 必须有艺人重合；专辑都非空且不同 → 还要时长差 ≤1.5s
-// 3) 有一边没艺人（例如占位曲目）→ 专辑一致或有一边为空，且时长差 ≤1.2s
+// 2) 专辑：都非空时必须一样（原专 vs 精选集 = 两条，各有各的专辑信息）
+// 3) 两边都有艺人 → 必须有艺人重合
+// 4) 有一边没艺人（例如占位曲目）→ 时长差 ≤1.2s
 function sameSong(a, b) {
   if (!a || !b) return false;
   if (a.id && b.id && String(a.id) === String(b.id)) return true;
   const x = songSig(a);
   const y = songSig(b);
   if (!x.t || x.t !== y.t) return false;
+  if (x.al && y.al && x.al !== y.al) return false;
   const durDiff = x.d && y.d ? Math.abs(x.d - y.d) : -1;
   if (x.a.length && y.a.length) {
     if (!x.a.some((n) => y.a.indexOf(n) >= 0)) return false;
-    if (x.al && y.al && x.al !== y.al) return durDiff >= 0 && durDiff <= 1500;
-    return true;
+    return durDiff < 0 || durDiff <= 3000; // 时长差太多 = 另一个版本（feat./剪辑版）
   }
-  const alOk = !x.al || !y.al || x.al === y.al;
-  return alOk && durDiff >= 0 && durDiff <= 1200;
+  return durDiff >= 0 && durDiff <= 1200;
 }
 
 function uniqueBySong(list) {
@@ -2098,5 +2098,5 @@ try {
 } catch (e) {}
 
 try {
-  dbg("boot v0.9.1 fetch=" + typeof fetch + " host.spawn=" + typeof host.spawn);
+  dbg("boot v0.9.2 fetch=" + typeof fetch + " host.spawn=" + typeof host.spawn);
 } catch (e) {}
