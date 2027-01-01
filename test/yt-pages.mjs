@@ -245,5 +245,29 @@ let b2 = Date.now();
 const bigLike = mod.isLiked({ ids: bigPl.tracks.slice(0, 50).map((t) => t.id) });
 check(Date.now() - b2 < 2000 && Object.keys(bigLike).length === 50, "isLiked 查 50 个 id 不慢", (Date.now() - b2) + "ms");
 
+console.log("== 9. 删除导入歌单 / 重新导入");
+const delLink = "https://music.163.com/playlist?id=7662651829";
+const delPid = "import:netease:7662651829";
+SETTINGS.importPlaylists = delLink;
+mod.setSetting({ key: "importPlaylists", value: delLink });
+check((await mod.playlists()).some((p) => p.id === delPid), "导入后出现在侧栏");
+check((await mod.playlist({ id: delPid })).tracks.length > 10, "能拿到曲目");
+mod.deletePlaylist({ id: delPid });
+check(!(await mod.playlists()).some((p) => p.id === delPid), "侧栏删除成功（不再出现）");
+let gone = false;
+try {
+  await mod.playlist({ id: delPid });
+} catch (e) {
+  gone = true;
+}
+check(gone, "删掉后再打开同 id 报错");
+check(!((store.get("impCache") || {})[delPid]), "该歌单缓存已清");
+SETTINGS.importPlaylists = "";
+mod.setSetting({ key: "importPlaylists", value: "" });
+SETTINGS.importPlaylists = delLink;
+mod.setSetting({ key: "importPlaylists", value: delLink });
+check((await mod.playlists()).some((p) => p.id === delPid), "设置里重新粘一遍 → 又能导入");
+check((await mod.playlist({ id: delPid })).tracks.length > 10, "重新拉取成功");
+
 console.log("\n" + (failures ? "FAILED: " + failures : "ALL PASSED"));
 process.exit(failures ? 1 : 0);

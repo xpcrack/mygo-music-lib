@@ -1,4 +1,4 @@
-// SongVault — MyGo Music 插件 v0.9.0
+// SongVault — MyGo Music 插件 v0.9.1
 // 统一收藏清单（插件自持）+ 点赞自动下载 + 可选远程保险库（音乐留 PC）。
 // 数据源：flac.music.hi.cn 的 myhkw 平台（wy / kw 两路）+ YouTube（yt-dlp，补下架/无版权的歌）。
 // 注意：上游已弃用平台的旧直连（wyy 已挂）；搜索 / 取流都要带 UA + Referer。
@@ -1350,7 +1350,10 @@ export async function playlist({ id } = {}) {
       tracks: tracks,
     };
   }
-  if (pid.indexOf(IMPORT_PL) === 0) return importPlaylist(pid);
+  if (pid.indexOf(IMPORT_PL) === 0) {
+    if (impHidden().indexOf(pid) >= 0) throw fail("unavailable", "没有这个歌单");
+    return importPlaylist(pid);
+  }
   throw fail("unavailable", "没有这个歌单");
 }
 
@@ -1362,7 +1365,18 @@ export function deletePlaylist({ id } = {}) {
     saveFollowed(loadFollowed().filter((a) => a.id !== aid));
     return;
   }
-  if (pid.indexOf(IMPORT_PL) === 0) throw fail("unavailable", "导入的歌单：到插件设置 importPlaylists 里删掉那一行");
+  if (pid.indexOf(IMPORT_PL) === 0) {
+    // 设置里的那行保留（插件改不了设置），先把这条藏起来并清缓存；
+    // 想再导入：到设置里把这一行删掉再保存一遍（或改个名字保存）即可
+    impHide(pid);
+    const cache = loadJSON(IMP_CACHE_KEY, {});
+    if (cache && cache[pid]) {
+      delete cache[pid];
+      saveJSON(IMP_CACHE_KEY, cache);
+      importSnapReset();
+    }
+    return;
+  }
   throw fail("unavailable", "没有这个歌单");
 }
 
@@ -1409,14 +1423,36 @@ function parseImportRef(s) {
   return null;
 }
 
-function importRefs() {
-  let raw = "";
-  try {
-    raw = String(host.setting(IMPORT_SETTING) || "");
-  } catch (e) {}
+// 被用户在侧栏删掉的导入歌单：设置里那行还在，但先藏起来（再点保存设置就恢复）
+const IMP_HIDDEN_KEY = "impHidden";
+const IMP_PREV_KEY = "impLastSetting";
+
+function impHidden() {
+  const h = loadJSON(IMP_HIDDEN_KEY, []);
+  return Array.isArray(h) ? h : [];
+}
+
+function impHide(pid) {
+  const h = impHidden();
+  if (h.indexOf(pid) < 0) {
+    h.push(pid);
+    saveJSON(IMP_HIDDEN_KEY, h);
+  }
+}
+
+function impUnhide(pid) {
+  const h = impHidden();
+  const i = h.indexOf(pid);
+  if (i >= 0) {
+    h.splice(i, 1);
+    saveJSON(IMP_HIDDEN_KEY, h);
+  }
+}
+
+function parseImportRefs(raw) {
   const out = [];
   const seen = {};
-  for (const line of raw.split(/\r?\n/)) {
+  for (const line of String(raw || "").split(/\r?\n/)) {
     for (const tok of line.split(/\s+/)) {
       let s = tok.trim();
       if (!s || s.charAt(0) === "#") continue;
@@ -1435,6 +1471,43 @@ function importRefs() {
     }
   }
   return out;
+}
+
+function importRefs() {
+  let raw = "";
+  try {
+    raw = String(host.setting(IMPORT_SETTING) || "");
+  } catch (e) {}
+  const hidden = impHidden();
+  return parseImportRefs(raw).filter((r) => hidden.indexOf(r.pid) < 0);
+}
+
+// 设置变了（app 调 setSetting）：新增/改名的那行 → 取消隐藏 + 清缓存重新拉
+export function setSetting({ key, value } = {}) {
+  if (key !== IMPORT_SETTING) return;
+  let prev = "";
+  try {
+    prev = String(loadJSON(IMP_PREV_KEY, "") || "");
+  } catch (e) {}
+  saveJSON(IMP_PREV_KEY, String(value == null ? "" : value));
+  const oldRefs = parseImportRefs(prev);
+  const newRefs = parseImportRefs(value);
+  const cache = loadJSON(IMP_CACHE_KEY, {});
+  let dirty = false;
+  for (const r of newRefs) {
+    const before = oldRefs.find((o) => o.pid === r.pid);
+    if (!before || before.title !== r.title) {
+      impUnhide(r.pid);
+      if (cache && cache[r.pid]) {
+        delete cache[r.pid];
+        dirty = true;
+      }
+    }
+  }
+  if (dirty) {
+    saveJSON(IMP_CACHE_KEY, cache);
+    importSnapReset();
+  }
 }
 
 // 网易云 cookie（可选设置 neCookie）：私有歌单（比如自己的「我喜欢的音乐」）不带 cookie 拉不到
@@ -1697,13 +1770,29 @@ async function importMeta(ref) {
   return meta;
 }
 
-async function importPlaylist(pid) {
+// 打开导入歌单时：缓存超过 1 分钟就先给旧的，同时后台重拉一遍（下次点开就是新的）
+const impBusy = {};
+
+function impRefreshSoon(ref) {
+  const t = impBusy[ref.pid] || 0;
+  if (Date.now() - t < 60000) return;
+  impBusy[ref.pid] = Date.now();
+  Promise.resolve()
+    .then(() => importPlaylist(ref.pid, true))
+    .catch(() => {})
+    .then(() => {
+      impBusy[ref.pid] = 0;
+    });
+}
+
+async function importPlaylist(pid, force) {
   const ref = importRefs().find((r) => r.pid === pid);
   if (!ref) throw fail("unavailable", "设置里已经没有这个歌单了（importPlaylists）");
   const cache = impCache();
   const hit = cache[pid];
-  if (hit && hit.at && Array.isArray(hit.tracks) && hit.tracks.length && Date.now() - hit.at < IMP_TTL) {
+  if (!force && hit && hit.at && Array.isArray(hit.tracks) && hit.tracks.length && Date.now() - hit.at < IMP_TTL) {
     for (const t of hit.tracks) remember(t);
+    if (Date.now() - hit.at > 60000) impRefreshSoon(ref);
     return {
       id: pid,
       name: hit.name || ref.sid,
@@ -1733,6 +1822,7 @@ async function importPlaylist(pid) {
       for (const it of sp.items) tracks.push(spPlaceholder(it));
     }
   } catch (e) {
+    if (force) throw e; // 后台刷新失败：保留旧缓存，别动它
     if (hit && Array.isArray(hit.tracks) && hit.tracks.length) {
       for (const t of hit.tracks) remember(t);
       return { id: pid, name: hit.name || name, imageUrl: hit.imageUrl || imageUrl, mine: true, trackCount: hit.tracks.length, tracks: hit.tracks };
@@ -2008,5 +2098,5 @@ try {
 } catch (e) {}
 
 try {
-  dbg("boot v0.9.0 fetch=" + typeof fetch + " host.spawn=" + typeof host.spawn);
+  dbg("boot v0.9.1 fetch=" + typeof fetch + " host.spawn=" + typeof host.spawn);
 } catch (e) {}
