@@ -1,4 +1,4 @@
-// SongVault — MyGo Music 插件 v0.9.2
+// SongVault — MyGo Music 插件 v0.9.3
 // 统一收藏清单（插件自持）+ 点赞自动下载 + 可选远程保险库（音乐留 PC）。
 // 数据源：flac.music.hi.cn 的 myhkw 平台（wy / kw 两路）+ YouTube（yt-dlp，补下架/无版权的歌）。
 // 注意：上游已弃用平台的旧直连（wyy 已挂）；搜索 / 取流都要带 UA + Referer。
@@ -77,6 +77,7 @@ function songSig(tr) {
     t: normText(tr && tr.name),
     a: (((tr && tr.artists) || []).map((x) => normText(x && x.name))).filter(Boolean),
     al: normText(tr && tr.album && tr.album.name),
+    y: Number((tr && tr.album && tr.album.year) || 0) || 0,
     d: Number((tr && tr.duration) || 0) || 0,
   };
   if (id) {
@@ -86,24 +87,30 @@ function songSig(tr) {
   return sig;
 }
 
-// 同一首歌？（宁缺毋滥：翻唱、DJ 版、Live 版、不同专辑的精选集版本都不合并）
+// 同一首歌？（宁缺毋滥：翻唱、DJ 版、Live 版不合并）
 // 1) 歌名（归一化后）必须一样
-// 2) 专辑：都非空时必须一样（原专 vs 精选集 = 两条，各有各的专辑信息）
-// 3) 两边都有艺人 → 必须有艺人重合
-// 4) 有一边没艺人（例如占位曲目）→ 时长差 ≤1.2s
+// 2) 两边都有艺人 → 必须有艺人重合；时长差 ≤3s（差太多 = 另一个版本）
+// 3) 有一边没艺人（例如占位曲目）→ 时长差 ≤1.2s
+// 专辑不同也算同一首（原专 vs 精选集），留哪条由 albumEarlier 决定
 function sameSong(a, b) {
   if (!a || !b) return false;
   if (a.id && b.id && String(a.id) === String(b.id)) return true;
   const x = songSig(a);
   const y = songSig(b);
   if (!x.t || x.t !== y.t) return false;
-  if (x.al && y.al && x.al !== y.al) return false;
   const durDiff = x.d && y.d ? Math.abs(x.d - y.d) : -1;
   if (x.a.length && y.a.length) {
     if (!x.a.some((n) => y.a.indexOf(n) >= 0)) return false;
-    return durDiff < 0 || durDiff <= 3000; // 时长差太多 = 另一个版本（feat./剪辑版）
+    return durDiff < 0 || durDiff <= 3000;
   }
   return durDiff >= 0 && durDiff <= 1200;
+}
+
+// 同一首歌的两个版本里，b 是不是该顶掉 a？专辑年份都已知且 b 更早 → 顶掉
+function albumEarlier(a, b) {
+  const ya = songSig(a).y;
+  const yb = songSig(b).y;
+  return !!ya && !!yb && yb < ya;
 }
 
 function uniqueBySong(list) {
@@ -119,7 +126,15 @@ function uniqueBySong(list) {
     }
     const key = songSig(tr).t || "\u0000" + id;
     const bucket = buckets.get(key) || [];
-    if (bucket.some((x) => sameSong(x, tr))) continue;
+    const dup = bucket.find((x) => sameSong(x, tr));
+    if (dup) {
+      if (albumEarlier(dup, tr)) {
+        const i = out.indexOf(dup);
+        if (i >= 0) out[i] = tr;
+        bucket[bucket.indexOf(dup)] = tr;
+      }
+      continue;
+    }
     bucket.push(tr);
     buckets.set(key, bucket);
     out.push(tr);
@@ -1562,7 +1577,20 @@ function neSongTrack(so) {
     id: id,
     name: String(so.name || ""),
     artists: ars.length ? ars : [{ id: "", name: "", imageUrl: "" }],
-    album: { id: "", name: String(al.name || ""), imageUrl: String(al.picUrl || "") },
+    album: {
+      id: "",
+      name: String(al.name || ""),
+      imageUrl: String(al.picUrl || ""),
+      year: (() => {
+        const pt = Number(so.publishTime) || 0;
+        if (!pt) return 0;
+        try {
+          return new Date(pt).getFullYear() || 0;
+        } catch (e) {
+          return 0;
+        }
+      })(),
+    },
     duration: Number(so.dt) || 0,
     url: "",
     unavailable: false,
@@ -2098,5 +2126,5 @@ try {
 } catch (e) {}
 
 try {
-  dbg("boot v0.9.2 fetch=" + typeof fetch + " host.spawn=" + typeof host.spawn);
+  dbg("boot v0.9.3 fetch=" + typeof fetch + " host.spawn=" + typeof host.spawn);
 } catch (e) {}
