@@ -77,6 +77,10 @@ YouTube Music 的 innertube 还有 `browse` 接口，所以能像主流音乐软
 - 歌单信息 / 曲目缓存 12 小时；Spotify 曲目没有专辑封面（只有歌名、艺人、时长）。
 - 侧栏右键可以删掉导入的歌单（插件会把它藏起来并清缓存；设置里那一行保留）。想再次导入同一歌单：把设置里那一行删掉保存、再粘回去保存（或改个名字）即可；打开歌单时缓存超过 1 分钟也会在后台自动重拉一次，不用手动刷新。
 
+### 网易云 VIP 歌只给 30 秒试听 → 换酷我
+
+聚合站的网易云曲目对没登录的 VIP 歌有时只给 30s 试听（同一首歌同一时间取两次结果也可能不一样）。`getPlayable()` 拿到 wy 的地址后用 `Range: bytes=0-1` 看总字节：`总字节 / 时长秒 < 8KB` 且时长 ≥ 90s 就判定为试听（30s 试听约 480KB，完整 320kbps 约 8.6MB），然后 `kwPlayableFor()` 去搜同名的 kw 源、用 `sameSong()` 对齐（歌名+艺人+时长）、取流再验一次不是试听就用它；kw 也没有就退 YouTube Music 搜同名曲。另外 `songToTrack()`（搜索结果）**不会再把 KNOWN 里已有的导入曲目（带时长/专辑/歌手 id）冲掉**，否则判定会因为时长为 0 失效。
+
 ### 网易云歌单里的歌手/专辑可点
 
 导入的网易云曲目带 `artists[].id = wy:ar:<id>`、`album.id = wy:al:<id>`，插件的 `artist()` / `album()` 按前缀分流：`wy:ar:` 走网易云 `/api/v1/artist/<id>`（50 首热门 + `/api/artist/albums/<id>` 前 100 张专辑，按年份倒序），`wy:al:` 走 `/api/v1/album/<id>`（专辑信息 + 曲目，曲目年份用专辑的 `publishTime` 补上）。YTM 的 `UC…` / `MPREb_…` 仍走原来的 innertube browse。搜出来的聚合站曲目（`myhkw:`）没有这两个 id，点不了。

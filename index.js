@@ -1,4 +1,4 @@
-// SongVault — MyGo Music 插件 v0.9.4
+// SongVault — MyGo Music 插件 v0.9.5
 // 统一收藏清单（插件自持）+ 点赞自动下载 + 可选远程保险库（音乐留 PC）。
 // 数据源：flac.music.hi.cn 的 myhkw 平台（wy / kw 两路）+ YouTube（yt-dlp，补下架/无版权的歌）。
 // 注意：上游已弃用平台的旧直连（wyy 已挂）；搜索 / 取流都要带 UA + Referer。
@@ -237,6 +237,14 @@ function songToTrack(it) {
     url: "",
     unavailable: false,
   };
+  // 搜索结果里没有时长/专辑/歌手 id；别把之前记住的完整曲目（歌单导入来的）冲掉
+  const prev = KNOWN.get(id);
+  if (prev) {
+    if (Number(prev.duration || 0) > tr.duration) tr.duration = Number(prev.duration);
+    if ((!tr.artists[0].name || !tr.artists[0].id) && prev.artists && prev.artists[0] && prev.artists[0].name) tr.artists = prev.artists;
+    if ((!tr.album.name || !tr.album.id) && prev.album && prev.album.name) tr.album = prev.album;
+    if (!tr.name && prev.name) tr.name = prev.name;
+  }
   KNOWN.set(id, tr);
   if (KNOWN.size > 800) KNOWN.delete(KNOWN.keys().next().value);
   return tr;
@@ -1190,7 +1198,86 @@ async function getPlayable(id) {
     d = await api("getUrl", { ...q, time: again.time, sign: again.sign }, 12000);
   }
   if (!d || !d.url) throw fail("unavailable", "没拿到播放地址");
+
+  // 网易云 VIP 歌：聚合站给的可能只是 30s 试听（HEAD 看总字节数，和时长对不上就是试听）
+  const recL = (loadLiked().find((r) => r.id === key) || {}).track || null;
+  let tr0 = null;
+  let dur0 = 0;
+  for (const c of [KNOWN.get(key), importSnap(key), recL]) {
+    const dd = c ? Number(c.duration || 0) : 0;
+    if (dd > dur0) {
+      dur0 = dd;
+      tr0 = c;
+    }
+  }
+  if (!tr0) tr0 = KNOWN.get(key) || importSnap(key) || recL;
+  if (dur0 >= 90000) {
+    const total = await streamTotalBytes(d.url);
+    if (looksTrial(total, dur0)) {
+      dbg("trial " + key + " total=" + total + " dur=" + dur0);
+      try {
+        const kw = await kwPlayableFor(key, tr0);
+        if (kw) return kw;
+      } catch (e) {
+        dbg("kw fallback: " + ((e && e.message) || e));
+      }
+      try {
+        const nm = (tr0 && tr0.name ? tr0.name : "") + " " + ((tr0 && tr0.artists && tr0.artists[0] && tr0.artists[0].name) || "");
+        if (nm.trim()) {
+          const hit = await ytmTopTrack(nm.trim());
+          const hv = hit ? ytVideoId(hit.id) : "";
+          if (hv) return await ytPlayable(hv);
+        }
+      } catch (e) {
+        dbg("trial ytm fallback: " + ((e && e.message) || e));
+      }
+    }
+  }
   return { url: d.url, type: d.format || "mp3", quality: "standard" };
+}
+
+// 只看文件总字节（Range 0-1 → content-range 的 total），拿不到给 0
+async function streamTotalBytes(url) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 6000);
+  try {
+    const r = await fetch(url, { headers: { range: "bytes=0-1" }, signal: ctrl.signal });
+    if (r.status !== 200 && r.status !== 206) return 0;
+    const cr = r.headers.get("content-range") || "";
+    const m = /\/(\d+)\s*$/.exec(cr);
+    if (m) return Number(m[1]) || 0;
+    return Number(r.headers.get("content-length") || 0) || 0;
+  } catch (e) {
+    return 0;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// 总字节 / 秒数 < 8KB（≈64kbps）且时长 > 90s ⇒ 30s 试听片段（正常 mp3 128~320kbps）
+function looksTrial(total, durMs) {
+  const sec = Number(durMs || 0) / 1000;
+  if (!total || !sec || sec < 90) return false;
+  return total / sec < 8000;
+}
+
+// 换成酷我源的同名原曲（酷我那条是完整版）：搜索 kw → 名字/艺人/时长对得上 → getUrl → 验不是试听
+async function kwPlayableFor(key, tr0) {
+  const tr = tr0 || KNOWN.get(key) || importSnap(key) || null;
+  if (!tr || !tr.name) return null;
+  const q = (tr.name + " " + ((tr.artists && tr.artists[0] && tr.artists[0].name) || "")).trim();
+  const d = await upstreamSearch("kw", q, 1, 9000);
+  for (const it of (d && d.list) || []) {
+    const cand = songToTrack(it);
+    if (!cand || !sameSong(cand, tr)) continue;
+    const r = await api("getUrl", { platform: "myhkw", songid: cand.id, format: "mp3", bitrate: "", time: it.time, sign: it.sign }, 12000);
+    if (!r || !r.url) continue;
+    const total = await streamTotalBytes(r.url);
+    if (total && looksTrial(total, tr.duration)) continue;
+    dbg("kw instead of wy for " + key + " → " + cand.id);
+    return { url: r.url, type: r.format || "mp3", quality: "standard" };
+  }
+  return null;
 }
 
 export async function lyrics({ id }) {
@@ -2211,5 +2298,5 @@ try {
 } catch (e) {}
 
 try {
-  dbg("boot v0.9.4 fetch=" + typeof fetch + " host.spawn=" + typeof host.spawn);
+  dbg("boot v0.9.5 fetch=" + typeof fetch + " host.spawn=" + typeof host.spawn);
 } catch (e) {}
