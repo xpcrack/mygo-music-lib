@@ -1,7 +1,7 @@
 {
   "id": "my-lib",
   "name": "SongVault",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "minAppVersion": "0.1.8",
   "main": "index.js",
   "playback": "stream",
@@ -61,6 +61,11 @@
       "key": "importPlaylists",
       "label": "Import playlists (NetEase / Spotify)",
       "help": "粘贴歌单链接（空格或换行分隔，可写「名字|链接」）。例：https://music.163.com/playlist?id=123456  https://open.spotify.com/playlist/XXXX"
+    },
+    {
+      "key": "neCookie",
+      "label": "NetEase cookie (private playlists)",
+      "help": "可选。导入自己「我喜欢的音乐」这类私有歌单时需要：浏览器登录 music.163.com 后复制 Cookie 头整串粘进来。"
     }
   ],
   "navigation": [

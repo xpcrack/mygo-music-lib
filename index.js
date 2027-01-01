@@ -1,4 +1,4 @@
-// SongVault — MyGo Music 插件 v0.8.0
+// SongVault — MyGo Music 插件 v0.9.0
 // 统一收藏清单（插件自持）+ 点赞自动下载 + 可选远程保险库（音乐留 PC）。
 // 数据源：flac.music.hi.cn 的 myhkw 平台（wy / kw 两路）+ YouTube（yt-dlp，补下架/无版权的歌）。
 // 注意：上游已弃用平台的旧直连（wyy 已挂）；搜索 / 取流都要带 UA + Referer。
@@ -56,12 +56,13 @@ function toSimp(str) {
   return out;
 }
 
-// 归一化：繁转简、小写、去括号里的版本说明（(Live) / （伴奏） / [Remastered]）、去标点空白
+// 归一化：繁转简、小写、去标点空白；**保留括号里的版本说明**
+// （「胭脂泪(DJ版)」和「胭脂泪」是不同的歌，不能合并）
 function normText(str) {
   let x = toSimp(String(str == null ? "" : str)).toLowerCase();
-  x = x.replace(/[\(（\[【][^\)）\]】]*[\)）\]】]/g, " ");
-  x = x.replace(/[^a-z0-9\u4e00-\u9fff]+/g, " ");
-  return x.trim();
+  x = x.replace(/[（]/g, "(").replace(/[）]/g, ")").replace(/[【\[]/g, "[").replace(/[】\]]/g, "]");
+  x = x.replace(/[^a-z0-9\u4e00-\u9fff()\[\]]+/g, " ");
+  return x.replace(/\s+/g, " ").trim();
 }
 
 const SONG_SIG = new Map(); // track.id → { t:歌名, a:[艺人], al:专辑, d:时长ms }
@@ -85,27 +86,42 @@ function songSig(tr) {
   return sig;
 }
 
-// 同一首歌？歌名（归一化）一样，且 艺人重合 或 时长差 ≤2.5s；
-// 专辑不同也算同一首（时长差 ≤1.5s 时，比如简繁/标点写法不同），否则当不同版本分开。
+// 同一首歌？（宁缺毋滥：翻唱、DJ 版、Live 版不能合并）
+// 1) 歌名（归一化后）必须一样
+// 2) 两边都有艺人 → 必须有艺人重合；专辑都非空且不同 → 还要时长差 ≤1.5s
+// 3) 有一边没艺人（例如占位曲目）→ 专辑一致或有一边为空，且时长差 ≤1.2s
 function sameSong(a, b) {
   if (!a || !b) return false;
   if (a.id && b.id && String(a.id) === String(b.id)) return true;
   const x = songSig(a);
   const y = songSig(b);
   if (!x.t || x.t !== y.t) return false;
-  const arHit = x.a.some((n) => y.a.indexOf(n) >= 0);
   const durDiff = x.d && y.d ? Math.abs(x.d - y.d) : -1;
-  const durHit = durDiff >= 0 && durDiff <= 2500;
-  if (!arHit && !durHit) return false;
-  if (x.al && y.al && x.al !== y.al) return durDiff >= 0 && durDiff <= 1500;
-  return true;
+  if (x.a.length && y.a.length) {
+    if (!x.a.some((n) => y.a.indexOf(n) >= 0)) return false;
+    if (x.al && y.al && x.al !== y.al) return durDiff >= 0 && durDiff <= 1500;
+    return true;
+  }
+  const alOk = !x.al || !y.al || x.al === y.al;
+  return alOk && durDiff >= 0 && durDiff <= 1200;
 }
 
 function uniqueBySong(list) {
   const out = [];
+  const ids = new Set();
+  const buckets = new Map(); // 归一化歌名 → 同名的那些
   for (const tr of list || []) {
     if (!tr) continue;
-    if (out.some((x) => sameSong(x, tr))) continue;
+    const id = String(tr.id || "");
+    if (id) {
+      if (ids.has(id)) continue;
+      ids.add(id);
+    }
+    const key = songSig(tr).t || "\u0000" + id;
+    const bucket = buckets.get(key) || [];
+    if (bucket.some((x) => sameSong(x, tr))) continue;
+    bucket.push(tr);
+    buckets.set(key, bucket);
     out.push(tr);
   }
   return out;
@@ -1358,7 +1374,7 @@ const IMPORT_PL = "import:";
 const IMPORT_SETTING = "importPlaylists";
 const IMP_CACHE_KEY = "impCache"; // pid → { metaAt, at, name, imageUrl, count, tracks }
 const IMP_TTL = 12 * 3600 * 1000;
-const NE_CAP = 300;
+const NE_CAP = 5000; // 网易云歌单上限（Finn 的点赞歌单 3100+ 首）
 
 function loadJSON(key, def) {
   try {
@@ -1421,6 +1437,15 @@ function importRefs() {
   return out;
 }
 
+// 网易云 cookie（可选设置 neCookie）：私有歌单（比如自己的「我喜欢的音乐」）不带 cookie 拉不到
+function neCookie() {
+  try {
+    return String(host.setting("neCookie") || "").trim();
+  } catch (e) {
+    return "";
+  }
+}
+
 async function impFetch(url, opts, ms) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), ms || 12000);
@@ -1433,14 +1458,23 @@ async function impFetch(url, opts, ms) {
   }
 }
 
-// 导入歌单里的网易云曲目快照（findRaw / getPlayable 兜底要用）
+// 导入歌单里的曲目快照（findRaw / getPlayable 兜底要用）——缓存成 id → track 的索引
+let IMP_SNAP_INDEX = null;
+
+function importSnapReset() {
+  IMP_SNAP_INDEX = null;
+}
+
 function importSnap(id) {
-  const cache = loadJSON(IMP_CACHE_KEY, {});
-  for (const k of Object.keys(cache || {})) {
-    const trs = (cache[k] && cache[k].tracks) || [];
-    for (const t of trs) if (t && t.id === id) return t;
+  if (!IMP_SNAP_INDEX) {
+    IMP_SNAP_INDEX = new Map();
+    const cache = loadJSON(IMP_CACHE_KEY, {});
+    for (const k of Object.keys(cache || {})) {
+      const trs = (cache[k] && cache[k].tracks) || [];
+      for (const t of trs) if (t && t.id) IMP_SNAP_INDEX.set(String(t.id), t);
+    }
   }
-  return null;
+  return IMP_SNAP_INDEX.get(String(id)) || null;
 }
 
 function neSongTrack(so) {
@@ -1466,33 +1500,52 @@ function neSongTrack(so) {
 }
 
 async function neDetail(id, n) {
+  const h = { referer: "https://music.163.com/" };
+  const ck = neCookie();
+  if (ck) h.cookie = ck;
   const res = await impFetch(
     "https://music.163.com/api/v6/playlist/detail?id=" + encodeURIComponent(id) + "&n=" + (n || 1000),
-    { headers: { referer: "https://music.163.com/" } }
+    { headers: h }
   );
   if (!res.ok) throw new Error("netease " + res.status);
   const j = await res.json();
-  return (j && j.playlist) || {};
+  const pl = (j && j.playlist) || null;
+  if (!pl || !pl.name) {
+    const code = j && j.code != null ? " (code " + j.code + ")" : "";
+    throw new Error("网易云歌单拉不到" + code + "：可能是不存在，或者是私有歌单（在插件设置 neCookie 里填你网页版的 Cookie）");
+  }
+  return pl;
 }
 
+// 网易云歌曲详情：200 一批、4 路并发（4000 首 ≈ 2.5s）
 async function neSongs(ids) {
+  const chunks = [];
+  for (let i = 0; i < ids.length; i += 200) chunks.push(ids.slice(i, i + 200));
   const out = [];
-  for (let i = 0; i < ids.length; i += 200) {
-    const chunk = ids.slice(i, i + 200);
+  const one = async (chunk) => {
     try {
+      const hd = { "content-type": "application/x-www-form-urlencoded", referer: "https://music.163.com/" };
+      const ck2 = neCookie();
+      if (ck2) hd.cookie = ck2;
       const res = await impFetch(
         "https://music.163.com/api/v3/song/detail",
         {
           method: "POST",
-          headers: { "content-type": "application/x-www-form-urlencoded", referer: "https://music.163.com/" },
+          headers: hd,
           body: "c=" + encodeURIComponent(JSON.stringify(chunk.map((x) => ({ id: Number(x) })))),
         },
         15000
       );
-      if (!res.ok) continue;
+      if (!res.ok) return [];
       const j = await res.json();
-      for (const so of (j && j.songs) || []) out.push(so);
-    } catch (e) {}
+      return (j && j.songs) || [];
+    } catch (e) {
+      return [];
+    }
+  };
+  for (let i = 0; i < chunks.length; i += 4) {
+    const part = await Promise.all(chunks.slice(i, i + 4).map(one));
+    for (const list of part) for (const so of list) out.push(so);
   }
   return out;
 }
@@ -1640,6 +1693,7 @@ async function importMeta(ref) {
   meta.metaAt = Date.now();
   cache[ref.pid] = meta;
   saveJSON(IMP_CACHE_KEY, cache);
+  importSnapReset();
   return meta;
 }
 
@@ -1689,6 +1743,7 @@ async function importPlaylist(pid) {
   tracks = uniqueBySong(tracks);
   cache[pid] = { metaAt: Date.now(), at: Date.now(), name: name, imageUrl: imageUrl, count: count, tracks: tracks };
   saveJSON(IMP_CACHE_KEY, cache);
+  importSnapReset();
   return { id: pid, name: name, imageUrl: imageUrl, mine: true, trackCount: tracks.length, tracks: tracks };
 }
 
@@ -1953,5 +2008,5 @@ try {
 } catch (e) {}
 
 try {
-  dbg("boot v0.8.0 fetch=" + typeof fetch + " host.spawn=" + typeof host.spawn);
+  dbg("boot v0.9.0 fetch=" + typeof fetch + " host.spawn=" + typeof host.spawn);
 } catch (e) {}

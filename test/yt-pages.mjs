@@ -224,8 +224,26 @@ check(stDup && /tmp\/fake\.m4a$/.test(String(stDup.url || "")), "播网易云那
 await mod.like({ id: neHit.id, on: false });
 check(mod.liked({ offset: 0 }).tracks.length === 0 && mod.isLiked({ ids: [ytHit.id] })[ytHit.id] === false, "取消任意一条 = 同一首的两个来源都没了");
 const sr = await mod.search({ query: "好久不见 陈奕迅", kind: "tracks", offset: 0 });
-const hits = sr.tracks.filter((t) => /^(好久不见|好久不見)$/.test(String(t.name).replace(/\s+/g, "")) && String(t.artists[0].name).indexOf("陈") === 0);
-check(hits.length === 1, "搜索结果里这首只有一条（不再 YouTube + 网易云 各一条）", hits.map((t) => t.id + "@" + t.artists[0].name).join(" | ") + " / 共 " + sr.tracks.length + " 条");
+const hits = sr.tracks.filter((t) => /^(好久不见|好久不見)$/.test(String(t.name).replace(/\s+/g, "")) && String(t.artists[0].name).indexOf("陈") === 0 && t.album && t.album.name === "认了吧");
+check(hits.length === 1 && !sr.tracks.some((t) => t.id === neHit.id), "搜索结果里《好久不见》(认了吧) 只有一条，网易云那条已去掉", hits.map((t) => t.id + "@" + t.artists[0].name).join(" | ") + " / 共 " + sr.tracks.length + " 条");
+console.log("  （同名不同版本/DJ 版不合并：", sr.tracks.filter((t) => String(t.name).indexOf("好久不见") >= 0).length, "条 好久不见 相关结果）");
+
+console.log("== 8. 大歌单（4000+ 首）");
+SETTINGS.importPlaylists = "big|https://music.163.com/playlist?id=6850340508";
+const bigEntry = (await mod.playlists()).find((p) => p.id === "import:netease:6850340508");
+check(!!bigEntry && bigEntry.name === "big" && bigEntry.trackCount > 3000, "大歌单入口", JSON.stringify(bigEntry && { name: bigEntry.name, count: bigEntry.trackCount }));
+let b0 = Date.now();
+const bigPl = await mod.playlist({ id: bigEntry.id });
+let bMs = Date.now() - b0;
+check(bigPl.tracks.length > 3000, "曲目全量，不截断在 300", bigPl.tracks.length + " 首, " + bMs + "ms");
+check(bMs < 28000, "在 30s 插件调用超时内返回", bMs + "ms");
+check(bigPl.tracks.every((t) => /^myhkw:wy:\d+$/.test(t.id) && t.name && t.duration >= 0), "曲目字段齐全", bigPl.tracks[0].name);
+let b1 = Date.now();
+const bigPl2 = await mod.playlist({ id: bigEntry.id });
+check(Date.now() - b1 < 3000 && bigPl2.tracks.length === bigPl.tracks.length, "二次打开走缓存", (Date.now() - b1) + "ms");
+let b2 = Date.now();
+const bigLike = mod.isLiked({ ids: bigPl.tracks.slice(0, 50).map((t) => t.id) });
+check(Date.now() - b2 < 2000 && Object.keys(bigLike).length === 50, "isLiked 查 50 个 id 不慢", (Date.now() - b2) + "ms");
 
 console.log("\n" + (failures ? "FAILED: " + failures : "ALL PASSED"));
 process.exit(failures ? 1 : 0);
