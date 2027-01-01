@@ -1,4 +1,4 @@
-// SongVault — MyGo Music 插件 v0.9.3
+// SongVault — MyGo Music 插件 v0.9.4
 // 统一收藏清单（插件自持）+ 点赞自动下载 + 可选远程保险库（音乐留 PC）。
 // 数据源：flac.music.hi.cn 的 myhkw 平台（wy / kw 两路）+ YouTube（yt-dlp，补下架/无版权的歌）。
 // 注意：上游已弃用平台的旧直连（wyy 已挂）；搜索 / 取流都要带 UA + Referer。
@@ -864,6 +864,7 @@ function ytmSortAlbums(list) {
 export async function artist({ id }) {
   const bid = String(id == null ? "" : id).trim();
   if (!bid) throw fail("unavailable", "没有歌手 id");
+  if (neArNum(bid)) return neArtistPage(bid);
   const r = await ytmApi("browse", { context: { client: YTM_CLIENT }, browseId: bid });
   const header = ytmHeader(r);
   const name = header ? ytmTextRuns(header.title) : "";
@@ -964,6 +965,7 @@ export async function artist({ id }) {
 export async function album({ id }) {
   const bid = String(id == null ? "" : id).trim();
   if (!bid) throw fail("unavailable", "没有专辑 id");
+  if (neAlNum(bid)) return neAlbumPage(bid);
   const r = await ytmApi("browse", { context: { client: YTM_CLIENT }, browseId: bid });
   const header = ytmHeader(r);
   const name = header ? ytmTextRuns(header.title) : "";
@@ -1570,7 +1572,11 @@ function neSongTrack(so) {
   if (!nid) return null;
   const id = "myhkw:wy:" + nid;
   const ars = (Array.isArray(so.ar) ? so.ar : [])
-    .map((a) => ({ id: "", name: String((a && a.name) || ""), imageUrl: "" }))
+    .map((a) => ({
+      id: a && a.id ? "wy:ar:" + a.id : "",
+      name: String((a && a.name) || ""),
+      imageUrl: "",
+    }))
     .filter((a) => a.name);
   const al = so.al || {};
   const tr = {
@@ -1578,7 +1584,7 @@ function neSongTrack(so) {
     name: String(so.name || ""),
     artists: ars.length ? ars : [{ id: "", name: "", imageUrl: "" }],
     album: {
-      id: "",
+      id: al.id ? "wy:al:" + al.id : "",
       name: String(al.name || ""),
       imageUrl: String(al.picUrl || ""),
       year: (() => {
@@ -1598,6 +1604,85 @@ function neSongTrack(so) {
   if (!tr.name) return null;
   remember(tr);
   return tr;
+}
+
+// 网易云歌手/专辑 id 用前缀区分（YTM 是 UC… / MPREb_…）
+function neArNum(id) {
+  const m = /^wy:ar:(\d+)$/.exec(String(id || ""));
+  return m ? m[1] : "";
+}
+
+function neAlNum(id) {
+  const m = /^wy:al:(\d+)$/.exec(String(id || ""));
+  return m ? m[1] : "";
+}
+
+async function neJson(url) {
+  const h = { referer: "https://music.163.com/" };
+  const ck = neCookie();
+  if (ck) h.cookie = ck;
+  const res = await impFetch(url, { headers: h }, 15000);
+  if (!res.ok) throw fail("unavailable", "网易云接口 " + res.status);
+  return res.json();
+}
+
+async function neArtistPage(id) {
+  const nid = neArNum(id);
+  const [info, albs] = await Promise.all([
+    neJson("https://music.163.com/api/v1/artist/" + nid),
+    neJson("https://music.163.com/api/artist/albums/" + nid + "?limit=100&offset=0").catch(() => null),
+  ]);
+  const a = (info && info.artist) || {};
+  const me = { id: "wy:ar:" + nid, name: String(a.name || id), imageUrl: String(a.picUrl || "") };
+  me.following = loadFollowed().some((x) => x.id === me.id);
+  if (me.name) ARTIST_INFO.set(me.id, { id: me.id, name: me.name, imageUrl: me.imageUrl });
+  const tracks = [];
+  for (const so of (info && info.hotSongs) || []) {
+    const t = neSongTrack(so);
+    if (t) tracks.push(t);
+  }
+  const albums = [];
+  const seen = new Set();
+  for (const x of (albs && albs.hotAlbums) || []) {
+    const aid = "wy:al:" + x.id;
+    if (seen.has(aid)) continue;
+    seen.add(aid);
+    albums.push({
+      id: aid,
+      name: String(x.name || ""),
+      imageUrl: String(x.picUrl || ""),
+      artists: [me],
+      released: x.publishTime ? String(new Date(x.publishTime).getFullYear()) : "",
+    });
+  }
+  return { artist: me, tracks, albums: ytmSortAlbums(albums) };
+}
+
+async function neAlbumPage(id) {
+  const nid = neAlNum(id);
+  const j = await neJson("https://music.163.com/api/v1/album/" + nid);
+  const x = (j && j.album) || {};
+  const year = x.publishTime ? new Date(x.publishTime).getFullYear() || 0 : 0;
+  const src = Array.isArray(x.artists) && x.artists.length ? x.artists : x.artist ? [x.artist] : [];
+  const artists = src
+    .filter(Boolean)
+    .map((a) => ({ id: a.id ? "wy:ar:" + a.id : "", name: String(a.name || ""), imageUrl: "" }))
+    .filter((a) => a.name);
+  const al = {
+    id: "wy:al:" + nid,
+    name: String(x.name || id),
+    imageUrl: String(x.picUrl || ""),
+    artists,
+    released: year ? String(year) : "",
+  };
+  const tracks = [];
+  for (const so of (j && j.songs) || []) {
+    const t = neSongTrack(so);
+    if (!t) continue;
+    if (!t.album.year && year) t.album.year = year;
+    tracks.push(t);
+  }
+  return { album: al, tracks };
 }
 
 async function neDetail(id, n) {
@@ -2126,5 +2211,5 @@ try {
 } catch (e) {}
 
 try {
-  dbg("boot v0.9.3 fetch=" + typeof fetch + " host.spawn=" + typeof host.spawn);
+  dbg("boot v0.9.4 fetch=" + typeof fetch + " host.spawn=" + typeof host.spawn);
 } catch (e) {}

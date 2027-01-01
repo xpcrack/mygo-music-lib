@@ -77,6 +77,10 @@ YouTube Music 的 innertube 还有 `browse` 接口，所以能像主流音乐软
 - 歌单信息 / 曲目缓存 12 小时；Spotify 曲目没有专辑封面（只有歌名、艺人、时长）。
 - 侧栏右键可以删掉导入的歌单（插件会把它藏起来并清缓存；设置里那一行保留）。想再次导入同一歌单：把设置里那一行删掉保存、再粘回去保存（或改个名字）即可；打开歌单时缓存超过 1 分钟也会在后台自动重拉一次，不用手动刷新。
 
+### 网易云歌单里的歌手/专辑可点
+
+导入的网易云曲目带 `artists[].id = wy:ar:<id>`、`album.id = wy:al:<id>`，插件的 `artist()` / `album()` 按前缀分流：`wy:ar:` 走网易云 `/api/v1/artist/<id>`（50 首热门 + `/api/artist/albums/<id>` 前 100 张专辑，按年份倒序），`wy:al:` 走 `/api/v1/album/<id>`（专辑信息 + 曲目，曲目年份用专辑的 `publishTime` 补上）。YTM 的 `UC…` / `MPREb_…` 仍走原来的 innertube browse。搜出来的聚合站曲目（`myhkw:`）没有这两个 id，点不了。
+
 ### 同一首歌只算一条（跨平台去重）
 
 同一个歌在 YouTube Music（`yt:…`）和聚合站/网易云（`myhkw:wy:…`）是两个 id。插件按「同一首歌」归一化后去重：
