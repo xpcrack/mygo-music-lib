@@ -68,6 +68,15 @@ YouTube Music 的 innertube 还有 `browse` 接口，所以能像主流音乐软
 - 侧栏右键删除该条目 → `deletePlaylist` = 取消关注；歌手页「Following」也能取消
 - App 的侧栏清单是缓存的（`loadMine` 只在启动 / 窗口切回前台超过 30 秒 / 歌单变动时跑），所以刚点完关注要切一下别的窗口再回来，侧栏才刷新
 
+### 导入别家的歌单（网易云 / Spotify）
+
+插件设置里多一项 `importPlaylists`：把歌单链接粘进去（空格或换行分隔，可写 `名字|链接`，`#` 开头是注释），侧栏 **My Playlists** 就会多出这些歌单。
+
+- **网易云**：`https://music.163.com/playlist?id=123456`（或直接写 id）。曲目映射成 `myhkw:wy:<网易云 id>`，走已有的聚合站取流，能播能下；最多取前 300 首。聚合站里没有的歌，播放时会退一步用 YouTube 搜同名曲。
+- **Spotify**：`https://open.spotify.com/playlist/XXXX`（匿名读 embed 页拿曲目表，不需要账号）。曲目 id 是 `sp:<trackId>`，列表里先按原名/原艺人显示；**不批量预搜**（连续几十次搜索会被 YouTube 判成机器人，出口 IP 会被 403），播放或下载那一刻才去 YouTube Music 搜一条并记住 videoId，之后秒播。
+- 歌单信息 / 曲目缓存 12 小时；Spotify 曲目没有专辑封面（只有歌名、艺人、时长）。
+- 想删掉导入的歌单：在插件设置里删掉那一行（侧栏右键删除对导入歌单只会提示这句）。
+
 依赖（都在本机，插件用 `host.spawn` 起）：
 
 | 工具 | 用途 | 找不到时 |

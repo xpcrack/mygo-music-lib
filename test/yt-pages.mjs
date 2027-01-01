@@ -153,20 +153,54 @@ const mineB = { id: "wy:1", name: "測試歌", artists: [{ id: "", name: ap.arti
 const other = { id: "yt:other1", name: "别人的歌", artists: [{ id: "UCotherxxxxxxxxxxxxxxxxxx", name: "別人", imageUrl: "" }], album: { id: "", name: "", imageUrl: "" }, duration: 1000 };
 store.set("liked", [{ id: mineA.id, track: mineA, addedAt: 1, status: "done" }, { id: mineB.id, track: mineB, addedAt: 2, status: "done" }, { id: other.id, track: other, addedAt: 3, status: "done" }]);
 
-const pls = mod.playlists();
+const pls = await mod.playlists();
 check(Array.isArray(pls) && pls.length === 1 && pls[0].mine === true, "侧栏有 1 个歌手入口", JSON.stringify(pls.map((p) => p.name)));
 check(pls[0].id === "artist:" + fAid && pls[0].name.indexOf("周杰") === 0 && pls[0].imageUrl, "入口 id/名字/头像", pls[0].id.slice(0, 20));
 check(pls[0].trackCount === 2, "入口曲目数 = 2", String(pls[0].trackCount));
-const pl = mod.playlist({ id: pls[0].id });
+const pl = await mod.playlist({ id: pls[0].id });
 check(pl.tracks.length === 2 && pl.tracks.some((t) => t.id === mineA.id) && pl.tracks.some((t) => t.id === mineB.id), "歌单 = 该歌手我点过赞的歌（id + 名字两种匹配）", pl.tracks.map((t) => t.name).join(" / "));
 check(!pl.tracks.some((t) => t.id === other.id), "不含别人的歌");
 
 mod.deletePlaylist({ id: pls[0].id });
-check(mod.playlists().length === 0, "删除歌单 = 取消关注");
+check((await mod.playlists()).length === 0, "删除歌单 = 取消关注");
 
 await mod.followArtist({ id: fAid, on: true });
 await mod.followArtist({ id: fAid, on: false });
-check(mod.playlists().length === 0 && (await mod.artist({ id: fAid })).artist.following !== true, "followArtist(on:false) 取消关注");
+check((await mod.playlists()).length === 0 && (await mod.artist({ id: fAid })).artist.following !== true, "followArtist(on:false) 取消关注");
+
+console.log("== 6. 导入歌单（网易云 / Spotify）");
+const NE_PL = "3778678";
+const SP_PL = "37i9dQZF1DXcBWIGoYBM5M";
+SETTINGS.importPlaylists = "热歌榜|https://music.163.com/playlist?id=" + NE_PL + "\n我的Test|https://open.spotify.com/playlist/" + SP_PL;
+const pls2 = await mod.playlists();
+const neEntry = pls2.find((p) => p.id === "import:netease:" + NE_PL);
+check(!!neEntry && neEntry.mine === true && neEntry.name === "热歌榜", "网易云歌单入口进侧栏（名字可自定义）", JSON.stringify(neEntry && { name: neEntry.name, count: neEntry.trackCount }));
+let q0 = Date.now();
+const nePl = await mod.playlist({ id: neEntry.id });
+check(nePl.tracks.length > 50 && nePl.tracks.every((t) => /^myhkw:wy:\d+$/.test(t.id)), "网易云曲目映射成聚合站 id", nePl.tracks.length + " 首, " + (Date.now() - q0) + "ms");
+check(nePl.tracks.every((t) => t.name && t.artists[0].name && t.album.name && t.duration > 0), "元数据齐全（名/艺人/专辑/时长）", nePl.tracks[0].name + " / " + nePl.tracks[0].artists[0].name + " / " + nePl.tracks[0].album.name + " / " + nePl.tracks[0].duration);
+check(!!nePl.tracks[0].album.imageUrl, "带专辑封面");
+let neUrl = "";
+try {
+  const stn = await mod.stream({ id: nePl.tracks[0].id });
+  neUrl = (stn && stn.url) || "";
+} catch (e) {
+  neUrl = "ERR " + ((e && e.message) || e);
+}
+check(/^https?:/.test(neUrl), "网易云导入曲目能取到播放地址（聚合站取流）", neUrl.slice(0, 50));
+let q1 = Date.now();
+const nePl2 = await mod.playlist({ id: neEntry.id });
+check(Date.now() - q1 < 500 && nePl2.tracks.length === nePl.tracks.length, "第二次打开走缓存", (Date.now() - q1) + "ms");
+
+const spEntry = pls2.find((p) => p.id.indexOf("import:spotify:") === 0);
+check(!!spEntry && spEntry.name === "我的Test" && spEntry.trackCount === 50, "Spotify 歌单入口进侧栏", JSON.stringify(spEntry && { name: spEntry.name, count: spEntry.trackCount }));
+let q2 = Date.now();
+const spPl = await mod.playlist({ id: spEntry.id });
+check(spPl.tracks.length === 50 && spPl.tracks.every((t) => /^sp:[A-Za-z0-9]+$/.test(t.id)), "Spotify 曲目原样展示（id=sp:<trackId>，不批量预搜）", (Date.now() - q2) + "ms");
+check(spPl.tracks[0].name === "BbY WOW" && spPl.tracks[0].artists[0].name === "KAROL G" && spPl.tracks[0].duration > 0, "曲目名/艺人/时长来自 Spotify", spPl.tracks[0].name + " / " + spPl.tracks[0].artists[0].name + " / " + spPl.tracks[0].duration);
+let q3 = Date.now();
+const spPl2 = await mod.playlist({ id: spEntry.id });
+check(Date.now() - q3 < 500, "Spotify 二次打开走缓存", (Date.now() - q3) + "ms");
 
 console.log("\n" + (failures ? "FAILED: " + failures : "ALL PASSED"));
 process.exit(failures ? 1 : 0);

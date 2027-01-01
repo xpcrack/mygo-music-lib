@@ -1,7 +1,7 @@
 {
   "id": "my-lib",
   "name": "SongVault",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "minAppVersion": "0.1.8",
   "main": "index.js",
   "playback": "stream",
@@ -12,7 +12,8 @@
       "music.163.com",
       "*.kuwo.cn",
       "kuwo.cn",
-      "music.youtube.com"
+      "music.youtube.com",
+      "open.spotify.com"
     ],
     "process": [
       "bin/*",
@@ -55,6 +56,11 @@
       "key": "ytCookies",
       "label": "YouTube cookies file",
       "help": "yt-dlp 用的 Netscape cookies.txt 路径。留空 = 用同级 youtube-music 插件导出的 cookies.txt。"
+    },
+    {
+      "key": "importPlaylists",
+      "label": "Import playlists (NetEase / Spotify)",
+      "help": "粘贴歌单链接（空格或换行分隔，可写「名字|链接」）。例：https://music.163.com/playlist?id=123456  https://open.spotify.com/playlist/XXXX"
     }
   ],
   "navigation": [

@@ -588,6 +588,13 @@ function ytmParse(r, limit) {
   return { tracks: out, token: ytmToken(r) };
 }
 
+// 不碰翻页状态的一次性搜索：只要第一条（Spotify 曲目映射用）
+async function ytmTopTrack(q) {
+  const r = await ytmApi("search", { context: { client: YTM_CLIENT }, query: q, params: YTM_SONGS });
+  const p = ytmParse(r, 1);
+  return p.tracks[0] || null;
+}
+
 // 每个查询的 YouTube Music 翻页 token（下一页靠它，一次 20 条）
 const ytmState = new Map();
 
@@ -829,7 +836,23 @@ export async function album({ id }) {
   const r = await ytmApi("browse", { context: { client: YTM_CLIENT }, browseId: bid });
   const header = ytmHeader(r);
   const name = header ? ytmTextRuns(header.title) : "";
-  const image = header ? ytmThumbs(header) : "";
+  // 专辑页 header 里有两张图：thumbnail（专辑封面）+ straplineThumbnail（歌手头像）→ 只要封面
+  const image = header ? ytmThumbs(header.thumbnail || null) || ytmThumbs(header) : "";
+  // 0.6.x 曾把歌手头像当成专辑封面写进点赞快照，这里顺手修正
+  try {
+    if (image) {
+      const lk = loadLiked();
+      let ch = false;
+      for (const rec of lk) {
+        const t = rec && rec.track;
+        if (t && t.album && t.album.id === bid && t.album.imageUrl !== image) {
+          t.album.imageUrl = image;
+          ch = true;
+        }
+      }
+      if (ch) saveLiked(lk);
+    }
+  } catch (e) {}
   const artists = [];
   const seenA = {};
   let released = "";
@@ -962,13 +985,14 @@ export async function suggest({ query } = {}) {
 // 用收藏快照（歌名 + 艺人）重新搜一次，拿新的 time/sign。
 // time/sign 会过期，所以播放/下载收藏歌时要能刷新。
 async function findRaw(id, force) {
-  if (ytVideoId(id)) return null;
+  if (ytVideoId(id) || String(id).indexOf("sp:") === 0) return null;
   if (!force) {
     const r = RAW.get(id);
     if (r) return r;
   }
   const rec = loadLiked().find((r) => r.id === id);
-  const tr = rec && rec.track;
+  let tr = rec && rec.track;
+  if (!tr || !tr.name) tr = importSnap(id);
   if (!tr || !tr.name) return null;
   const ar = (tr.artists && tr.artists[0] && tr.artists[0].name) || "";
   const kw = (tr.name + " " + ar).trim();
@@ -999,9 +1023,30 @@ async function getPlayable(id) {
   const key = String(id == null ? "" : id);
   const vid = ytVideoId(key);
   if (vid) return ytPlayable(vid);
+  if (key.indexOf("sp:") === 0) {
+    const rec0 = loadLiked().find((r) => r.id === key);
+    const tr0 = KNOWN.get(key) || (rec0 && rec0.track) || importSnap(key);
+    const sv = await spResolveVid(key, tr0);
+    if (!sv) throw fail("unavailable", "YouTube Music 上没搜到这首歌");
+    return ytPlayable(sv);
+  }
   let raw = RAW.get(key);
   if (!raw) raw = await findRaw(key, false);
-  if (!raw) throw fail("unavailable", "找不到这首歌的取流信息，请重新搜索一次");
+  if (!raw) {
+    // 聚合站没有这首歌（导入的网易云歌单里常见）→ 退一步用 YouTube 搜同名曲
+    const rec = loadLiked().find((r) => r.id === key);
+    const tr = importSnap(key) || (rec && rec.track);
+    const nm = tr && tr.name ? (tr.name + " " + ((tr.artists && tr.artists[0] && tr.artists[0].name) || "")).trim() : "";
+    if (nm) {
+      let hit = null;
+      try {
+        hit = await ytmTopTrack(nm);
+      } catch (e) {}
+      const hv = hit ? ytVideoId(hit.id) : "";
+      if (hv) return ytPlayable(hv);
+    }
+    throw fail("unavailable", "找不到这首歌的取流信息，请重新搜索一次");
+  }
   const q = { platform: "myhkw", songid: raw.media_id, format: "mp3", bitrate: "" };
   let d;
   try {
@@ -1135,35 +1180,52 @@ export async function followArtist({ id, on } = {}) {
   ARTIST_INFO.set(aid, info);
 }
 
-// 侧栏 "My Playlists"：每位关注的歌手一个入口
-export function playlists() {
-  return loadFollowed().map((a) => ({
-    id: ARTIST_PL + a.id,
-    name: a.name || a.id,
-    imageUrl: a.imageUrl || "",
-    mine: true,
-    trackCount: likedByArtist(a).length,
-  }));
+// 侧栏 "My Playlists"：每位关注的歌手 + 每个导入的歌单
+export async function playlists() {
+  const out = [];
+  for (const a of loadFollowed()) {
+    out.push({
+      id: ARTIST_PL + a.id,
+      name: a.name || a.id,
+      imageUrl: a.imageUrl || "",
+      mine: true,
+      trackCount: likedByArtist(a).length,
+    });
+  }
+  for (const ref of importRefs()) {
+    const meta = await importMeta(ref);
+    out.push({
+      id: ref.pid,
+      name: meta.name || ref.title || ref.sid,
+      imageUrl: meta.imageUrl || "",
+      mine: true,
+      trackCount: meta.count || 0,
+    });
+  }
+  return out;
 }
 
-// 点开侧栏里的歌手 = 他名下我点赞过的歌
-export function playlist({ id } = {}) {
+// 点开侧栏里的歌手 = 他名下我点赞过的歌；点开导入歌单 = 那个平台的曲目
+export async function playlist({ id } = {}) {
   const pid = String(id == null ? "" : id);
-  if (pid.indexOf(ARTIST_PL) !== 0) throw fail("unavailable", "没有这个歌单");
-  const aid = pid.slice(ARTIST_PL.length);
-  const ar = loadFollowed().find((a) => a.id === aid) || { id: aid, name: "" };
-  const tracks = likedByArtist(ar);
-  return {
-    id: pid,
-    name: ar.name || aid,
-    imageUrl: ar.imageUrl || "",
-    mine: true,
-    trackCount: tracks.length,
-    tracks: tracks,
-  };
+  if (pid.indexOf(ARTIST_PL) === 0) {
+    const aid = pid.slice(ARTIST_PL.length);
+    const ar = loadFollowed().find((a) => a.id === aid) || { id: aid, name: "" };
+    const tracks = likedByArtist(ar);
+    return {
+      id: pid,
+      name: ar.name || aid,
+      imageUrl: ar.imageUrl || "",
+      mine: true,
+      trackCount: tracks.length,
+      tracks: tracks,
+    };
+  }
+  if (pid.indexOf(IMPORT_PL) === 0) return importPlaylist(pid);
+  throw fail("unavailable", "没有这个歌单");
 }
 
-// 侧栏里右键删除这些虚拟歌单 = 取消关注
+// 侧栏里右键删除这些虚拟歌单 = 取消关注（导入歌单要去设置里删）
 export function deletePlaylist({ id } = {}) {
   const pid = String(id == null ? "" : id);
   if (pid.indexOf(ARTIST_PL) === 0) {
@@ -1171,7 +1233,349 @@ export function deletePlaylist({ id } = {}) {
     saveFollowed(loadFollowed().filter((a) => a.id !== aid));
     return;
   }
+  if (pid.indexOf(IMPORT_PL) === 0) throw fail("unavailable", "导入的歌单：到插件设置 importPlaylists 里删掉那一行");
   throw fail("unavailable", "没有这个歌单");
+}
+
+// ===================== 导入歌单（网易云 / Spotify） =====================
+// 设置项 importPlaylists：粘贴歌单链接（空格或换行分隔，可写「名字|链接」）。
+// 网易云：曲目映射成 myhkw:wy:<网易云 id>，走已有的聚合站取流（能播能下）。
+// Spotify：embed 页拿曲目表，逐首搜 YouTube Music 取第一条（结果缓存，第一次打开慢，之后秒开）。
+const IMPORT_PL = "import:";
+const IMPORT_SETTING = "importPlaylists";
+const IMP_CACHE_KEY = "impCache"; // pid → { metaAt, at, name, imageUrl, count, tracks }
+const IMP_TTL = 12 * 3600 * 1000;
+const NE_CAP = 300;
+
+function loadJSON(key, def) {
+  try {
+    const v = host.storage.get(key);
+    return v == null ? def : v;
+  } catch (e) {
+    return def;
+  }
+}
+
+function saveJSON(key, v) {
+  try {
+    host.storage.set(key, v);
+  } catch (e) {}
+}
+
+function remember(tr) {
+  if (!tr || !tr.id) return;
+  KNOWN.set(tr.id, tr);
+  if (KNOWN.size > 800) KNOWN.delete(KNOWN.keys().next().value);
+}
+
+function parseImportRef(s) {
+  const str = String(s || "").trim();
+  let m = str.match(/(?:open\.spotify\.com\/(?:intl-[a-z-]+\/)?playlist\/|spotify:playlist:)([A-Za-z0-9]+)/);
+  if (m) return { kind: "spotify", sid: m[1] };
+  m = str.match(/music\.163\.com\/(?:#\/)?(?:m\/)?playlist[^\s]*?[?&]id=(\d+)/);
+  if (m) return { kind: "netease", sid: m[1] };
+  if (/^\d{5,}$/.test(str)) return { kind: "netease", sid: str };
+  m = str.match(/^netease:(\d+)$/);
+  if (m) return { kind: "netease", sid: m[1] };
+  return null;
+}
+
+function importRefs() {
+  let raw = "";
+  try {
+    raw = String(host.setting(IMPORT_SETTING) || "");
+  } catch (e) {}
+  const out = [];
+  const seen = {};
+  for (const line of raw.split(/\r?\n/)) {
+    for (const tok of line.split(/\s+/)) {
+      let s = tok.trim();
+      if (!s || s.charAt(0) === "#") continue;
+      let title = "";
+      const bar = s.indexOf("|");
+      if (bar > 0) {
+        title = s.slice(0, bar).trim();
+        s = s.slice(bar + 1).trim();
+      }
+      const ref = parseImportRef(s);
+      if (!ref) continue;
+      const pid = IMPORT_PL + ref.kind + ":" + ref.sid;
+      if (seen[pid]) continue;
+      seen[pid] = 1;
+      out.push({ pid: pid, kind: ref.kind, sid: ref.sid, title: title });
+    }
+  }
+  return out;
+}
+
+async function impFetch(url, opts, ms) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms || 12000);
+  try {
+    const o = opts || {};
+    const headers = Object.assign({ "user-agent": UA }, o.headers || {});
+    return await fetch(url, Object.assign({}, o, { headers: headers, signal: ctrl.signal }));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// 导入歌单里的网易云曲目快照（findRaw / getPlayable 兜底要用）
+function importSnap(id) {
+  const cache = loadJSON(IMP_CACHE_KEY, {});
+  for (const k of Object.keys(cache || {})) {
+    const trs = (cache[k] && cache[k].tracks) || [];
+    for (const t of trs) if (t && t.id === id) return t;
+  }
+  return null;
+}
+
+function neSongTrack(so) {
+  const nid = String((so && so.id) || "");
+  if (!nid) return null;
+  const id = "myhkw:wy:" + nid;
+  const ars = (Array.isArray(so.ar) ? so.ar : [])
+    .map((a) => ({ id: "", name: String((a && a.name) || ""), imageUrl: "" }))
+    .filter((a) => a.name);
+  const al = so.al || {};
+  const tr = {
+    id: id,
+    name: String(so.name || ""),
+    artists: ars.length ? ars : [{ id: "", name: "", imageUrl: "" }],
+    album: { id: "", name: String(al.name || ""), imageUrl: String(al.picUrl || "") },
+    duration: Number(so.dt) || 0,
+    url: "",
+    unavailable: false,
+  };
+  if (!tr.name) return null;
+  remember(tr);
+  return tr;
+}
+
+async function neDetail(id, n) {
+  const res = await impFetch(
+    "https://music.163.com/api/v6/playlist/detail?id=" + encodeURIComponent(id) + "&n=" + (n || 1000),
+    { headers: { referer: "https://music.163.com/" } }
+  );
+  if (!res.ok) throw new Error("netease " + res.status);
+  const j = await res.json();
+  return (j && j.playlist) || {};
+}
+
+async function neSongs(ids) {
+  const out = [];
+  for (let i = 0; i < ids.length; i += 200) {
+    const chunk = ids.slice(i, i + 200);
+    try {
+      const res = await impFetch(
+        "https://music.163.com/api/v3/song/detail",
+        {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded", referer: "https://music.163.com/" },
+          body: "c=" + encodeURIComponent(JSON.stringify(chunk.map((x) => ({ id: Number(x) })))),
+        },
+        15000
+      );
+      if (!res.ok) continue;
+      const j = await res.json();
+      for (const so of (j && j.songs) || []) out.push(so);
+    } catch (e) {}
+  }
+  return out;
+}
+
+async function neResolve(pl) {
+  const order = [];
+  const seen = new Set();
+  const got = {};
+  for (const x of pl.trackIds || []) {
+    const id = String((x && x.id) || "");
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      order.push(id);
+    }
+  }
+  for (const s of pl.tracks || []) {
+    const id = String((s && s.id) || "");
+    if (!id) continue;
+    got[id] = s;
+    if (!seen.has(id)) {
+      seen.add(id);
+      order.push(id);
+    }
+  }
+  const wanted = order.slice(0, NE_CAP);
+  const missing = wanted.filter((id) => !got[id]);
+  if (missing.length) {
+    for (const so of await neSongs(missing)) got[String(so.id)] = so;
+  }
+  const tracks = [];
+  for (const id of wanted) {
+    const t = got[id] ? neSongTrack(got[id]) : null;
+    if (t) tracks.push(t);
+  }
+  return tracks;
+}
+
+function spArtistNames(s) {
+  return String(s || "")
+    .split(",")
+    .map((x) => x.trim())
+    .filter(Boolean);
+}
+
+async function spEmbed(sid) {
+  const res = await impFetch("https://open.spotify.com/embed/playlist/" + encodeURIComponent(sid), {
+    headers: { accept: "text/html" },
+  });
+  if (!res.ok) throw new Error("spotify " + res.status);
+  const html = await res.text();
+  const m = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
+  if (!m) throw new Error("spotify: 页面里没有曲目数据");
+  const j = JSON.parse(m[1]);
+  const pp = (j && j.props && j.props.pageProps) || {};
+  const data = (pp.state && pp.state.data) || {};
+  const ent = data.entity || {};
+  const items = [];
+  for (const t of ent.trackList || []) {
+    const title = String((t && t.title) || "").trim();
+    if (!title) continue;
+    const uri = String(t.uri || "");
+    const tid = uri.split(":").pop() || String(t.uid || "");
+    items.push({ tid: tid, title: title, artists: spArtistNames(t.subtitle), duration: Number(t.duration) || 0 });
+  }
+  let imageUrl = "";
+  const srcs = (ent.coverArt && ent.coverArt.sources) || [];
+  if (srcs.length && srcs[0] && srcs[0].url) imageUrl = String(srcs[0].url);
+  return { name: String(ent.name || ""), imageUrl: imageUrl, items: items };
+}
+
+// Spotify 曲目 → 列表里先按原样显示（id = sp:<spotify trackId>），播放/下载时才去 YouTube Music 搜一条并记住 vid。
+// 不做批量预搜：连续 50+ 次搜索会被 YouTube 判成机器人，把出口 IP 拉黑（403 "Sorry..." 页）。
+function spCache() {
+  const m = loadJSON("spMap", {});
+  return m && typeof m === "object" ? m : {};
+}
+
+function spVid(key) {
+  const h = spCache()[key];
+  return (h && h.vid) || "";
+}
+
+function spSetVid(key, vid) {
+  const m = spCache();
+  m[key] = { at: Date.now(), vid: vid };
+  saveJSON("spMap", m);
+}
+
+function spPlaceholder(it) {
+  const id = "sp:" + it.tid;
+  const ars = (it.artists || []).map((n) => ({ id: "", name: n, imageUrl: "" }));
+  const tr = {
+    id: id,
+    name: it.title,
+    artists: ars.length ? ars : [{ id: "", name: "", imageUrl: "" }],
+    album: { id: "", name: "", imageUrl: "" },
+    duration: Number(it.duration) || 0,
+    url: "",
+    unavailable: false,
+  };
+  remember(tr);
+  return tr;
+}
+
+// 播放 sp: 曲目时现搜一条 YouTube Music（1 次搜索），命中就缓存 videoId
+async function spResolveVid(key, tr) {
+  const old = spVid(key);
+  if (old) return old;
+  const nm = tr && tr.name ? (tr.name + " " + ((tr.artists && tr.artists[0] && tr.artists[0].name) || "")).trim() : "";
+  if (!nm) return "";
+  let hit = null;
+  try {
+    hit = await ytmTopTrack(nm);
+  } catch (e) {}
+  const vid = hit ? ytVideoId(hit.id) : "";
+  if (vid) spSetVid(key, vid);
+  return vid;
+}
+
+function impCache() {
+  const c = loadJSON(IMP_CACHE_KEY, {});
+  return c && typeof c === "object" ? c : {};
+}
+
+async function importMeta(ref) {
+  const cache = impCache();
+  const hit = cache[ref.pid] || {};
+  if (hit.metaAt && Date.now() - hit.metaAt < IMP_TTL) return hit;
+  const meta = Object.assign({}, hit);
+  try {
+    if (ref.kind === "netease") {
+      const pl = await neDetail(ref.sid, 1);
+      meta.name = ref.title || String(pl.name || ref.sid);
+      meta.imageUrl = String(pl.coverImgUrl || "");
+      meta.count = Number(pl.trackCount) || (pl.trackIds || []).length;
+    } else {
+      const sp = await spEmbed(ref.sid);
+      meta.name = ref.title || sp.name || ref.sid;
+      meta.imageUrl = sp.imageUrl || "";
+      meta.count = sp.items.length;
+    }
+  } catch (e) {
+    dbg("导入歌单信息失败 " + ref.pid + ": " + ((e && e.message) || e));
+  }
+  meta.metaAt = Date.now();
+  cache[ref.pid] = meta;
+  saveJSON(IMP_CACHE_KEY, cache);
+  return meta;
+}
+
+async function importPlaylist(pid) {
+  const ref = importRefs().find((r) => r.pid === pid);
+  if (!ref) throw fail("unavailable", "设置里已经没有这个歌单了（importPlaylists）");
+  const cache = impCache();
+  const hit = cache[pid];
+  if (hit && hit.at && Array.isArray(hit.tracks) && hit.tracks.length && Date.now() - hit.at < IMP_TTL) {
+    for (const t of hit.tracks) remember(t);
+    return {
+      id: pid,
+      name: hit.name || ref.sid,
+      imageUrl: hit.imageUrl || "",
+      mine: true,
+      trackCount: hit.tracks.length,
+      tracks: hit.tracks,
+    };
+  }
+  let name = (hit && hit.name) || ref.title || ref.sid;
+  let imageUrl = (hit && hit.imageUrl) || "";
+  let count = (hit && hit.count) || 0;
+  let tracks = [];
+  try {
+    if (ref.kind === "netease") {
+      const pl = await neDetail(ref.sid, 1000);
+      name = ref.title || String(pl.name || name);
+      imageUrl = String(pl.coverImgUrl || imageUrl);
+      count = Number(pl.trackCount) || count;
+      tracks = await neResolve(pl);
+    } else {
+      const sp = await spEmbed(ref.sid);
+      name = ref.title || sp.name || name;
+      imageUrl = sp.imageUrl || imageUrl;
+      count = sp.items.length || count;
+      tracks = [];
+      for (const it of sp.items) tracks.push(spPlaceholder(it));
+    }
+  } catch (e) {
+    if (hit && Array.isArray(hit.tracks) && hit.tracks.length) {
+      for (const t of hit.tracks) remember(t);
+      return { id: pid, name: hit.name || name, imageUrl: hit.imageUrl || imageUrl, mine: true, trackCount: hit.tracks.length, tracks: hit.tracks };
+    }
+    throw fail("unavailable", "导入歌单拉不下来：" + ((e && e.message) || e));
+  }
+  // Spotify 没匹配完（超时）：at 记 0，下次打开接着匹配（已查过的在 spMap 里）
+  cache[pid] = { metaAt: Date.now(), at: Date.now(), name: name, imageUrl: imageUrl, count: count, tracks: tracks };
+  saveJSON(IMP_CACHE_KEY, cache);
+  return { id: pid, name: name, imageUrl: imageUrl, mine: true, trackCount: tracks.length, tracks: tracks };
 }
 
 export async function like({ id, on } = {}) {
@@ -1430,5 +1834,5 @@ try {
 } catch (e) {}
 
 try {
-  dbg("boot v0.6.0 fetch=" + typeof fetch + " host.spawn=" + typeof host.spawn);
+  dbg("boot v0.7.0 fetch=" + typeof fetch + " host.spawn=" + typeof host.spawn);
 } catch (e) {}
